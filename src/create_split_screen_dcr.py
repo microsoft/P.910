@@ -20,6 +20,7 @@ tmp_files = []
 
 
 def get_video_resolution(video):
+    """Return (width, height) in pixels for the video path."""
     # find out the resolution of sample video
     vid = cv2.VideoCapture(video)
     height = int(vid.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -29,6 +30,7 @@ def get_video_resolution(video):
 
 
 def create_image(width, height, clip_id, des_folder):
+    """Write a gray clip-label image at the given size; return its path."""
     # find a proper font size
     expected_text_width = width * 0.8
     percentage = 0
@@ -60,6 +62,7 @@ def create_image(width, height, clip_id, des_folder):
 
 
 def create_video(width, height, clip_id, des_folder):
+    """Attempt to write a five-frame label video in des_folder; return its path."""
     img_path = create_image(width, height, clip_id, des_folder)
     frame = cv2.imread(img_path)
     height, width, layers = frame.shape
@@ -73,6 +76,7 @@ def create_video(width, height, clip_id, des_folder):
 
 
 def create_split_screen(width, height, des_a, des_b):
+    """Placeholder for writing split-screen clips; currently returns None."""
     # Clip A
     return
 
@@ -80,10 +84,9 @@ def create_split_screen(width, height, des_a, des_b):
 
 def create_split_screens(source_folder, des):
     """
-    Walk through the source folder and create split screens for each resolution
-    :param source_folder:
-    :param des:
-    :return:
+    Scan source_folder and write a per-resolution screen mapping CSV in des.
+
+    Screen generation is a placeholder. Return 0 for no source clips, otherwise None.
     """
     if not os.path.exists(des):
         os.makedirs(des)
@@ -121,14 +124,7 @@ def create_split_screens(source_folder, des):
 
 
 def create_trap_stimulus(source, message, output, cfg):
-    """
-    Create a trapping clips stimulus
-    :param source: path to source stimuli from dataset
-    :param message: path to the message clip
-    :param output: path to output file
-    :param cfg: configuration
-    :return:
-    """
+    """Write source with an inserted message clip to output, using duration settings in cfg."""
     # find the source duration
     source_video = VideoFileClip(source)
     msg_video = VideoFileClip(message)

@@ -23,11 +23,7 @@ file_to_condition_map = {}
 
 
 def validate_inputs(df, method):
-    """
-    Validate the structure, and fields in row_input.csv and configuration file
-    :param df: current input given
-    :param method: test method
-    """
+    """Assert that input dataframe df has the columns required by method."""
     columns = list(df.columns)
 
     # check mandatory columns
@@ -51,11 +47,7 @@ def validate_inputs(df, method):
 
 
 def conv_filename_to_condition(f_name, condition_pattern):
-    """
-    extract the condition name from filename given the mask in the config
-    :param f_name:
-    :return:
-    """
+    """Return cached named regex groups for f_name, or an unknown condition."""
     if f_name in file_to_condition_map:
         return file_to_condition_map[f_name]
     file_to_condition_map[f_name] = {'Unknown': 'NoCondition'}
@@ -68,13 +60,10 @@ def conv_filename_to_condition(f_name, condition_pattern):
 
 def add_clips_balanced_block(clips, condition_pattern, keys, n_clips_per_session, output_df):
     """
-    Balanced block design. TODO: check the code for video
-    :param clips:
-    :param condition_pattern:
-    :param keys:
-    :param n_clips_per_session:
-    :param output_df:
-    :return:
+    Fill and return output_df with balanced sessions of n_clips_per_session.
+
+    Group clip URLs by comma-separated keys extracted with condition_pattern.
+    Require equal-sized, complete condition combinations; repeat blocks to fill sessions.
     """
     block_keys = [x.strip() for x in keys.split(',')]
     if len(block_keys) > 2:
@@ -163,6 +152,12 @@ def add_clips_balanced_block(clips, condition_pattern, keys, n_clips_per_session
 
 
 def add_clips_balanced_block_ccr(clips, refs, condition_pattern, keys, n_clips_per_session, output_df):
+    """
+    Fill output_df with balanced processed/reference pairs; return None.
+
+    Use condition_pattern and comma-separated keys to group clips into sessions
+    of n_clips_per_session, preserving their positional pairing with refs.
+    """
     # create the structure only using clips
     add_clips_balanced_block(clips, condition_pattern, keys, n_clips_per_session, output_df)
     clips = clips.tolist()
@@ -177,13 +172,7 @@ def add_clips_balanced_block_ccr(clips, refs, condition_pattern, keys, n_clips_p
 
 
 def add_clips_random(clips, n_clips_per_session, output_df):
-    """
-    Select random set of videos for each session.
-    :param clips:
-    :param n_clips_per_session:
-    :param output_df:
-    :return:
-    """
+    """Fill output_df with shuffled clip sessions, repeating clips to fill the last."""
     n_clips = clips.count()
     n_sessions = math.ceil(n_clips / n_clips_per_session)
     needed_clips = n_sessions * n_clips_per_session
@@ -200,14 +189,7 @@ def add_clips_random(clips, n_clips_per_session, output_df):
 
 # checked
 def add_clips_random_dcr(clips, refs, n_clips_per_session, output_df):
-    """
-    Select random set of videos for each session for DCR test.
-    :param clips:
-    :param refs:
-    :param n_clips_per_session:
-    :param output_df:
-    :return:
-    """
+    """Fill output_df with shuffled DCR sessions, keeping clips paired with refs."""
     n_clips = clips.count()
     n_sessions = math.ceil(n_clips / n_clips_per_session)
     needed_clips = n_sessions * n_clips_per_session
@@ -229,14 +211,7 @@ def add_clips_random_dcr(clips, refs, n_clips_per_session, output_df):
 
 # checked
 def add_clips_random_acrhr(clips, refs, n_clips_per_session, output_df):
-    """
-    Select random set of videos for each session for ACR_HR test.
-    :param clips:
-    :param refs:
-    :param n_clips_per_session:
-    :param output_df:
-    :return:
-    """
+    """Fill output_df with shuffled ACR-HR sessions and matching reference URLs."""
     n_clips = clips.count()
     n_sessions = math.ceil(n_clips / n_clips_per_session)
     needed_clips = n_sessions * n_clips_per_session
@@ -257,6 +232,7 @@ def add_clips_random_acrhr(clips, refs, n_clips_per_session, output_df):
 
 
 def get_random_plate(df, plate,n_sessions):
+    """Return n_sessions plate URLs from df, sampling with replacement if needed."""
     df_cv = df[['cv_plate', 'cv_url']].copy()
     # filter for cv_plate = plate_3
     df_cv_plate = df_cv[df_cv['cv_plate'] == plate].copy()
@@ -269,7 +245,7 @@ def get_random_plate(df, plate,n_sessions):
     return df_cv_plate['cv_url'].tolist()
 
 def get_random_block_matrix(df, type, n_sessions): 
-    
+    """Return n_sessions brightness-test rows, filtering by type when available."""
     cols = ['circles','triangles','block_matrix_url']
     if 'type' in df.columns:        
         cols.append('type')
@@ -328,13 +304,7 @@ def get_random_rdps_pairs(df, n_sessions):
 
 
 def create_input_for_acr(cfg, df, output_path):
-    """
-    create the input for the acr methods
-    :param cfg:
-    :param df:
-    :param output_path:
-    :return:
-    """
+    """Write ACR/avatar sessions from input df and packing cfg; return the row count."""
     clips = df['pvs'].dropna()
     n_clips = clips.count()
     n_clips_per_session = int(cfg['number_of_clips_per_session'])
@@ -415,13 +385,7 @@ def create_input_for_acr(cfg, df, output_path):
 
 
 def create_input_for_acrhr(cfg, df, output_path):
-    """
-    create the input for the acrhr methods
-    :param cfg:
-    :param df:
-    :param output_path:
-    :return:
-    """
+    """Write ACR-HR sessions from df and cfg, including hidden refs; return their count."""
     clips = df['pvs'].dropna()
     refs = df['src'].dropna()
     n_clips = clips.count()
@@ -429,6 +393,7 @@ def create_input_for_acrhr(cfg, df, output_path):
         raise SystemExit('size of "pvs" and "src" are not equal.')
 
     unique_refs = refs.drop_duplicates()
+    # Rate each reference as a hidden stimulus so its MOS is available for DMOS.
     tmp_clips = pd.concat([clips, unique_refs], ignore_index=True, axis=0)
     tmp_clips = tmp_clips.rename('pvs')
     tmp_refs = pd.concat([refs, unique_refs], ignore_index=True, axis=0)
@@ -526,13 +491,7 @@ def create_input_for_acrhr(cfg, df, output_path):
 
 # checked
 def create_input_for_dcr(cfg, df, output_path):
-    """
-    create the input for the dcr method
-    :param cfg:
-    :param df:
-    :param output_path:
-    :return:
-    """
+    """Write paired DCR/CCR sessions from input df and packing cfg; return their count."""
     clips = df['pvs'].dropna()
     refs = df['src'].dropna()
 
@@ -623,12 +582,7 @@ def create_input_for_dcr(cfg, df, output_path):
 
 # checked
 def create_input_for_mturk(cfg, df, method, output_path):
-    """
-    Create input.csv for MTurk
-    :param cfg: configuration  file
-    :param df:  row input, see validate_inputs for details
-    :param output_path: path to output file
-    """
+    """Write method-specific sessions from df and cfg; return count, or None if unsupported."""
     if method in ['acr', 'avatar']:
         return create_input_for_acr(cfg, df, output_path)
     elif method in ['dcr', 'ccr']:

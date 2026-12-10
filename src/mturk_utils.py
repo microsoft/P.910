@@ -21,11 +21,9 @@ from datetime import datetime
 
 def send_message(client, cfg):
     """
-    Sends an email to list of workers given the worker ids.
-    Configuration should be set in section "send_emaiil" in the mturk.cfg file
-    :param client: boto3 client object for communicating to MTurk
-    :param cfg: configuration file with section "send_emaiil"
-    :return:
+    Notify workers through the MTurk client and print delivery totals.
+
+    cfg is the send_email section with worker_ids, subject, and message.
     """
 
     worker_ids = cfg['worker_ids'].replace(' ', '').split(',')
@@ -53,9 +51,9 @@ def send_message(client, cfg):
 
 def extend_hits(client, file_path):
     """
-        Extending the given HIT by increasing the maximum number of assignments of an existing HIT.
-        :param client: boto3 client object for communicating to MTurk
-        :param file_path: list of HITs to be extended with number of extra assigned per HIT
+    Add assignments through the MTurk client and print totals.
+
+    file_path is a CSV with HITId and n_extended_assignments columns.
     """
     with open(file_path, mode='r') as hit_list:
         reader = csv.DictReader(hit_list)
@@ -90,9 +88,9 @@ def extend_hits(client, file_path):
 
 def extended_hits_report(client, file_path):
     """
-        Create a report on how many assignments are pending.
-        :param client: boto3 client object for communicating to MTurk
-        :param file_path: list of HITs to be extended with number of extra assigned per HIT
+    Print assignment availability from the MTurk client for an extension CSV.
+
+    file_path must contain HITId and n_extended_assignments columns.
     """
     with open(file_path, mode='r') as hit_list:
         reader = csv.DictReader(hit_list)
@@ -125,11 +123,9 @@ def extended_hits_report(client, file_path):
 
 def assign_bonus(client, bonus_list_path):
     """
-    Assign bonuses to group of workers.
-    A csv file with following columns need to be provided: workerId, assignmentId, bonusAmount, reason
-    :param client: boto3 client object for communicating to MTurk
-    :param bonus_list_path: path to the csv file with following columns:workerId, assignmentId, bonusAmount, reason
-    :return:
+    Confirm and send bonuses through the MTurk client; write a payment report.
+
+    bonus_list_path is a CSV with workerId, assignmentId, bonusAmount, and reason.
     """
     print('Sending bonuses...')
     with open(bonus_list_path, 'r') as bonus_list:
@@ -180,12 +176,10 @@ def assign_bonus(client, bonus_list_path):
 
 def approve_reject_assignments_together(client, assignment_path):
     """
-    Assign bonuses to group of workers.
-    A csv file with following columns need to be provided: workerId, assignmentId, bonusAmount, reason
-    :param client: boto3 client object for communicating to MTurk
-    :param assignment_path: path to the csv file with: workerId, assignmentId, bonusAmount, reason
-    :param approve: boolean when false the script reject answers
-    :return:
+    Apply mixed approval/rejection decisions through the MTurk client; print totals.
+
+    assignment_path is a CSV with assignmentId, HITId, Approve, and Reject.
+    Approve='x' approves; other rows use Reject as requester feedback.
     """
 
     print('Approving/Rejecting assignments')
@@ -234,12 +228,9 @@ def approve_reject_assignments_together(client, assignment_path):
 
 def approve_reject_assignments(client, assignment_path, approve):
     """
-    Assign bonuses to group of workers.
-    A csv file with following columns need to be provided: workerId, assignmentId, bonusAmount, reason
-    :param client: boto3 client object for communicating to MTurk
-    :param assignment_path: path to the csv file with: workerId, assignmentId, bonusAmount, reason
-    :param approve: boolean when false the script reject answers
-    :return:
+    Approve or reject a CSV of assignments through the MTurk client; print totals.
+
+    assignment_path requires assignmentId and, when approve is False, feedback.
     """
     if approve:
         print('Approving assignments')

@@ -72,11 +72,7 @@ def get_problem_reports(row):
 
 
 def outliers_modified_z_score(votes):
-    """
-    return  outliers, using modified z-score
-    :param votes:
-    :return:
-    """
+    """Return votes whose absolute modified z-score is below 3.5."""
     threshold = 3.5
 
     median_v = np.median(votes)
@@ -93,11 +89,7 @@ def outliers_modified_z_score(votes):
     return v.tolist()
 
 def outliers_iqr(votes):
-    """
-    Remove  outliers, using IRQ outlier detection method
-    :param votes:
-    :return:
-    """
+    """Return votes within 1.5 IQR of the quartiles, using 0.7 when IQR is zero."""
     if len(votes) < 2 or statistics.stdev(votes) == 0:
         return votes
 
@@ -113,11 +105,7 @@ def outliers_iqr(votes):
 
 #todo add boxplot as well
 def outliers_z_score(votes):
-    """
-    Remove  outliers, using z-score
-    :param votes:
-    :return:
-    """
+    """Return votes whose absolute z-score is below 3.29."""
     if len(votes) < 2 or statistics.stdev(votes) == 0:
         return votes
 
@@ -132,10 +120,9 @@ def outliers_z_score(votes):
 
 def check_if_session_accepted(data):
     """
-    Check if the session can be accepted given the criteria in config
-    Note: qualification and setup are skipped as they are checked in JS. Workers cannot continue if they do not pass.
-    :param data:
-    :return:
+    Return (accepted, failure names) for session metrics in data using global config.
+
+    Update data['Reject'] with requester feedback; browser-only checks are separate.
     """
 
     msg = "Make sure you follow the instruction:"
@@ -186,11 +173,7 @@ def check_if_session_accepted(data):
 
 
 def check_if_session_should_be_used(data):
-    """
-    Check if the session should be used or not. Only look at the sessions that are accepted.
-    :param data:
-    :return:
-    """
+    """Return (usable, failure names) for accepted session metrics using global config."""
     if data['accept'] != 1:
         return False, []
     
@@ -219,12 +202,7 @@ def check_if_session_should_be_used(data):
 
 
 def check_video_played(row, method):
-    """
-    check if all videos for questions played until the end
-    :param row:
-    :param method: acr, dcr, or ccr
-    :return:
-    """
+    """Return whether every rating video in answer row finished for the test method."""
     question_played = 0
     try:
         if method in ['acr', 'acr-hr', 'dcr', 'ccr',  'avatar_a', 'avatar_b', 'avatar_pt']:
@@ -238,11 +216,7 @@ def check_video_played(row, method):
 
 
 def check_tps_avatar_b(row, method):
-    """
-    Check if the trapping clip(s) are answered correctly
-    :param row:
-    :return:
-    """
+    """Return 1 if row's required avatar trapping ratings match, otherwise 0; method is unused."""
     correct_tps = 0
     tp_url = row[config['trapping']['url_found_in']]
     tp_correct_ans = [int(float(row[config['trapping']['ans_found_in']]))]
@@ -271,12 +245,7 @@ def check_tps_avatar_b(row, method):
     return correct_tps
 
 def check_tps_avatar_a(row):
-    """
-    Check if the trapping clip(s) are answered correctly
-    :param row:
-    
-    :return:
-    """    
+    """Return 1 if row passes avatar-A trapping and repeated-item checks, otherwise 0."""
     correct_tps = 0
     incorrect_tps = 0
     tp_url = row[config['trapping']['url_found_in']]
@@ -311,12 +280,7 @@ def check_tps_avatar_a(row):
     return correct_tps
 
 def check_tps(row, method):
-    """
-    Check if the trapping clip(s) are answered correctly
-    :param row:
-    :param method: acr, dcr, or acr-hr
-    :return:
-    """
+    """Return 1 if answer row passes trapping checks for method, otherwise 0."""
     if method in ['avatar_b', 'avatar_pt']:
         return check_tps_avatar_b(row, method)
     elif method in ['avatar_a']:
@@ -342,11 +306,7 @@ def check_tps(row, method):
     return correct_tps
 
 def check_variance_avatar(row, method):
-    """
-    Check how is variance of ratings in the session (to detect straightliners)
-    :param row:
-    :return:
-    """
+    """Return method-specific mean rating variance from row, or -1 on calculation failure."""
     r = []
     r_pt = []
     for q_name in question_names:
@@ -380,11 +340,7 @@ def check_variance_avatar(row, method):
     return -1
 
 def check_variance(row, method):
-    """
-    Check how is variance of ratings in the session (to detect straightliners)
-    :param row:
-    :return:
-    """
+    """Return non-control rating variance for row/method; use 1 for fewer than two votes."""
     if method in ['avatar_b', 'avatar_pt', 'avatar_a']:
         return check_variance_avatar(row, method)
     r = []
@@ -409,6 +365,7 @@ def check_variance(row, method):
     return -1
 
 def check_gold_question_avatarb(row):
+    """Return (passed, details) for row's avatar-B gold ratings, or (None, None) on error."""
     correct_gq = 0
     details = {}
     try:
@@ -452,11 +409,7 @@ def check_gold_question_avatarb(row):
     return correct_gq, details
 
 def check_gold_question_avatara(row, method):
-    """
-    Check if the gold_question is answered correctly
-    :param row:
-    :return:
-    """    
+    """Return (passed, details) for row's avatar-A gold check; method is currently unused."""
     correct_gq = 0
     incorrect_gq = 0
     details = {}
@@ -493,11 +446,7 @@ def check_gold_question_avatara(row, method):
     return correct_gq, details
 
 def check_gold_question(row, method):
-    """
-    Check if the gold_question is answered correctly
-    :param row:
-    :return:
-    """
+    """Return (passed, details) for row/method's gold check, or (None, None) on error."""
     if method in ['avatar_b', 'avatar_pt']:
         return check_gold_question_avatarb(row)
     elif method in ['avatar_a']:
@@ -526,11 +475,7 @@ def check_gold_question(row, method):
 
 
 def check_matrix(row):
-    """
-    check if the matrix questions are answered correctly
-    :param row:
-    :return: number of correct answers
-    """
+    """Return the number of correct brightness matrices in row, undoing configured offsets."""
     try:
         c1_correct = float(row['input.t1_matrix_c'])
         t1_correct = float(row['input.t1_matrix_t'])
@@ -570,11 +515,7 @@ def check_matrix(row):
     return n_correct
 
 def check_ishihara_plates(row):
-    """
-    Check if the Ishihara plates are answered correctly
-    :param row:
-    :return:
-    """
+    """Return row's correct color-vision plate count, or None when the test was skipped."""
     correct_plates = 0
     #x = 
     # final name with 14 char=  first 4 character from random_base64 + x + last 4 character from random_base64 + XX.png
@@ -610,11 +551,7 @@ def check_ishihara_plates(row):
     return correct_plates
 
 def check_play_duration(row):
-    """
-    Check the ratio of play-back duration to clip duration
-    :param row:
-    :return: ration of play-back to clip
-    """
+    """Return row's total playback/clip-duration ratio, or infinity for invalid durations."""
     try:
         total_duration = sum(float(row[f'answer.video_duration_{q}']) for q in question_names)
         total_play_duration = sum(float(row[f'answer.video_play_duration_{q}']) for q in question_names)
@@ -627,10 +564,7 @@ def check_play_duration(row):
 
 
 def check_all_answered(row, method):
-    """
-    only relevant for avatar_tp where participants should select one out of the reasons. Theoretically this should be checked in front-end before submission, here is to do a double check.
-
-    """
+    """Return 1 if row has all method-required ratings, reasons, and URLs, otherwise 0."""
     for q_name in question_names:
         if method in ['avatar_a', 'avatar_b', 'avatar_pt']:
             required_tokens = [pt for pt in problem_tokens if 'pt_' not in pt]
@@ -650,10 +584,7 @@ def check_all_answered(row, method):
 
     return 1
 def extend_row_with_pt(row):
-    """
-    extend the row with the problem tokens when they are not available in the row
-
-    """
+    """Fill missing optional problem tokens in row with 0 or None for text; return row."""
     problem_token_consider =  [pt for pt in problem_tokens if 'pt_' in pt]
     for q_name in question_names:
         for pt in problem_token_consider:
@@ -665,11 +596,7 @@ def extend_row_with_pt(row):
     return row
 
 def check_video_dropped_frame_percent(row):
-    """
-    Check the ratio of dropped frames to total frames
-    :param row:
-    :return: ratio of dropped frames to total frames
-    """
+    """Return row's (mean, max) dropped-frame percentages, or infinities when unavailable."""
     # get all field start by answer.video_total_frames and get average and median of them
     # add try catch
     try:
@@ -686,10 +613,10 @@ def check_video_dropped_frame_percent(row):
     
 def data_cleaning(filename, method, wrong_vcodes):
    """
-   Data screening process
-   :param filename:
-   :param method: acr, dcr, or ccr
-   :return:
+   Screen the answer CSV for method using global config; write decision reports.
+
+   Include optional wrong_vcodes AMT rows in rejection exports.
+   Return (all worker decisions, sessions retained for aggregation).
    """
    logger.info('Start by Data Cleaning...')
    with open(filename, encoding="utf8") as csvfile:
@@ -905,6 +832,7 @@ def data_cleaning(filename, method, wrong_vcodes):
 
 
 def save_problem_reports(reports, worker_list, path):
+    """Write problem reports with worker decisions to path, escaping spreadsheet formulas."""
     headers = [
         'worker_id', 'HITId', 'assignment', 'question_id', 'description',
         'video_urls', 'browser_info', 'reported_at', 'excluded_question',
@@ -935,10 +863,9 @@ def save_problem_reports(reports, worker_list, path):
 
 def _evaluate_rdps_session(session, worker_entry):
     """
-    Evaluate RDPS answers for a single session.
-    Returns (rdps_correct, rdps_detail_dict).
-    A session passes RDPS if both pairs are answered correctly.
-    Correct answer: the source clip should be rated as better quality.
+    Return (both pairs correct, details) for session's remote-desktop probe answers.
+
+    Read dropped-frame metrics from worker_entry; the source must win both pairs.
     """
     detail = {
         'worker_id': session.get('workerid', ''),
@@ -965,13 +892,10 @@ def _evaluate_rdps_session(session, worker_entry):
 
 def check_remote_desktop_usage(worker_list, use_sessions, filename):
     """
-    Check for remote desktop usage using two methods:
-    1. rdp_exist (JS-based): rdp_exist=1 means RDP detected. Workers with any
-       rdp_exist=1 session are marked as not used and removed from use_sessions.
-    2. RDPS (video-pair probe): a session is flagged as potential RDP if either
-       RDPS pair answer is wrong OR video_dropped_frame_percent_avg >= 0.5.
-       RDPS-flagged sessions are reported but NOT removed from use_sessions.
-    Export a CSV report with all detections.
+    Return updated (worker_list, use_sessions); export detections beside filename.
+
+    Exclude all sessions of workers with JS rdp_exist=1. Video-pair failures
+    or dropped frames >=0.5% are report-only and do not exclude sessions.
     """
     rdp_sessions = []
     rdp_workers = set()
@@ -1047,14 +971,11 @@ def check_remote_desktop_usage(worker_list, use_sessions, filename):
 
 def evaluate_rater_performance(data, use_sessions, reject_on_failure=False):
     """
-    Evaluate the workers performance based on the following criteria in config file:
-        rater_min_acceptance_rate_current_test
-        rater_min_accepted_hits_current_test
-    :param data:
-    :param use_sessions:
-    :param reject_on_failure: if True, check the criteria on [acceptance_criteria] otherwise check it in the
-    [accept_and_use] section of config file.
-    :return:
+    Apply configured per-worker acceptance-rate and usable-session minimums to data.
+
+    reject_on_failure selects acceptance_criteria and rejects failures;
+    otherwise use accept_and_use. Filter use_sessions accordingly.
+    Return (updated decisions, retained sessions, failure count, block-list IDs).
     """
     section = 'acceptance_criteria' if reject_on_failure else 'accept_and_use'
 
@@ -1125,11 +1046,7 @@ def evaluate_rater_performance(data, use_sessions, reject_on_failure=False):
 
 
 def evaluate_maximum_hits(data):
-    """
-    Check if worker performed more task than what is allowed
-    :param data:
-    :return:
-    """
+    """Mark submissions beyond each worker's configured HIT limit as rejected; return data."""
     df = pd.DataFrame(data)
 
     small_df = df[['worker_id']].copy()
@@ -1156,12 +1073,7 @@ def evaluate_maximum_hits(data):
 
 
 def save_approve_rejected_ones_for_gui(data, path, wrong_vcodes):
-    """
-    save approved/rejected in a csv-file to be used in GUI
-    :param data:
-    :param path:
-    :return:
-    """
+    """Write submitted decisions and optional wrong_vcodes rows to an MTurk GUI CSV at path."""
     df = pd.DataFrame(data)
     df = df[df.status == 'Submitted']
     small_df = df[['worker_id','assignment', 'HITId', 'Approve', 'Reject']].copy()
@@ -1182,12 +1094,7 @@ def save_approve_rejected_ones_for_gui(data, path, wrong_vcodes):
 
 
 def save_approved_ones(data, path):
-    """
-    save approved results in the given path
-    :param data:
-    :param path:
-    :return:
-    """
+    """Write accepted, still-submitted assignment IDs from data to the CSV path."""
     df = pd.DataFrame(data)
     df = df[df.accept == 1]
     c_accepted = df.shape[0]
@@ -1202,12 +1109,7 @@ def save_approved_ones(data, path):
 
 
 def save_block_list(block_list, path, wrong_v_code_freq):
-    """
-    write the list of workers to be blocked in a csv file.
-    :param block_list:
-    :param path:
-    :return:
-    """
+    """Write worker IDs in block_list and wrong_v_code_freq to an MTurk block CSV at path."""
     df = pd.DataFrame(block_list, columns=['Worker ID'])
     df['UPDATE BlockStatus'] = "Block"
     df['BlockReason'] = f'Less than {config["acceptance_criteria"]["block_rater_if_acceptance_and_used_rate_below"]}% acceptance rate'
@@ -1222,6 +1124,7 @@ def save_block_list(block_list, path, wrong_v_code_freq):
 
 
 def check_wrong_vcode_should_block(wrong_vcodes):
+    """Return worker IDs with at least five wrong-vcode rows; None yields an empty list."""
     if wrong_vcodes is None:
         return []       
     # count the number of wrong verification code per worker
@@ -1237,10 +1140,9 @@ def check_wrong_vcode_should_block(wrong_vcodes):
 
 def save_rejected_ones(data, path, wrong_vcodes, not_accepted_reasons, num_rej_perform):
     """
-    Save the rejected ones in the path
-    :param data:
-    :param path:
-    :return:
+    Write rejected submitted assignments and optional wrong_vcodes to CSV path.
+
+    Log counts from not_accepted_reasons and the performance-rejection total num_rej_perform.
     """
     df = pd.DataFrame(data)
     df = df[df.accept == 0]
@@ -1272,12 +1174,7 @@ def save_rejected_ones(data, path, wrong_vcodes, not_accepted_reasons, num_rej_p
 
 
 def save_hits_to_be_extended(data, path):
-    """
-    Save the list of HITs that are accepted but not to be used. The list can be used to extend those hits
-    :param data:
-    :param path:
-    :return:
-    """
+    """Write per-HIT replacement counts for accepted-but-unused submissions in data to path."""
     df = pd.DataFrame(data)
     df = df[(df.accept == 1) & (df.accept_and_use == 0)]
     small_df = df[['HITId']].copy()
@@ -1288,12 +1185,10 @@ def save_hits_to_be_extended(data, path):
 
 def filter_answer_by_status_and_workers(answer_df, all_time_worker_id_in, new_woker_id_in, status_in):
     """
-    return answered who are in the specific status
-    :param answer_df:
-    :param all_time_worker_id_in:
-    :param new_woker_id_in:
-    :param status_in:
-    :return:
+    Return bonus-eligible answer_df rows for status_in ('all' or 'submitted').
+
+    all_time_worker_id_in selects eligible workers; in submitted mode, retain
+    older answers only for workers newly eligible in new_woker_id_in.
     """
 
     frames = []
@@ -1312,13 +1207,7 @@ def filter_answer_by_status_and_workers(answer_df, all_time_worker_id_in, new_wo
 
 
 def calc_quantity_bonuses(answer_list, conf, path):
-    """
-    Calculate the quantity bonuses given the configurations
-    :param answer_list:
-    :param conf:
-    :param path:
-    :return:
-    """
+    """Return bonuses for answer_list using status filters conf; optionally write CSV path."""
     if path is not None:
         logger.info('Calculate the quantity bonuses...')
     df = pd.DataFrame(answer_list)
@@ -1361,10 +1250,10 @@ def calc_quantity_bonuses(answer_list, conf, path):
 
 def calc_inter_rater_reliability(answer_list, overall_mos, test_method, use_condition_level):
     """
-    Calculate the inter_rater reliability for all workers and also average for the study
-    :param answer_list:
-    :param overall_mos:
-    :return:
+    Return (per-worker Spearman correlations, mean) against overall_mos.
+
+    Aggregate answer_list for test_method by condition when use_condition_level,
+    otherwise by clip.
     """
     print('Calculate the inter-rater reliability... :', question_name_suffix)
     mos_name = method_to_mos[f"{test_method}{question_name_suffix}"]
@@ -1401,15 +1290,10 @@ def calc_inter_rater_reliability(answer_list, overall_mos, test_method, use_cond
 
 def calc_quality_bonuses(quantity_bonus_result, answer_list, overall_mos, conf, path, n_workers, test_method, use_condition_level):
     """
-    Calculate the quality bonuses given the configurations
-    :param quantity_bonus_result:
-    :param answer_list:
-    :param overall_mos:
-    :param conf:
-    :param path:
-    :param test_method:
-    :param use_condition_level: if true the condition level aggregation will be used otherwise file level
-    :return:
+    Write quality bonuses to path for eligible workers in quantity_bonus_result.
+
+    Rank answer_list against overall_mos for test_method at the selected
+    clip/condition level; conf and n_workers set correlation and top-percentage limits.
     """
 
     logger.info('Calculate the quality bonuses...')
@@ -1433,12 +1317,7 @@ def calc_quality_bonuses(quantity_bonus_result, answer_list, overall_mos, conf, 
 
 
 def write_dict_as_csv(dic_to_write, file_name, *args, **kwargs):
-    """
-    utility function to write a dict object in a csv file
-    :param dic_to_write:
-    :param file_name:
-    :return:
-    """
+    """Write dict rows to file_name using optional kwargs['headers']; other args are unused."""
     headers = kwargs.get('headers', None)
     with open(file_name, 'w', newline='') as output_file:
         if headers is None:
@@ -1456,11 +1335,7 @@ file_to_condition_map = {}
 
 
 def conv_filename_to_condition(f_name):
-    """
-    extract the condition name from filename given the mask in the config
-    :param f_name:
-    :return:
-    """
+    """Return cached named regex groups for f_name using the global condition pattern."""
     if f_name in file_to_condition_map:
         return file_to_condition_map[f_name]
     file_to_condition_map[f_name] = {'Unknown': 'NoCondition' }
@@ -1475,12 +1350,7 @@ def conv_filename_to_condition(f_name):
 
 
 def dict_value_to_key(d, value):
-    """
-    Utility function to key for a given value inside the dic
-    :param d:
-    :param value:
-    :return:
-    """
+    """Return the first key in d matching value, or None if absent."""
     for k, v in d.items():
         if v == value:
             return k
@@ -1528,10 +1398,11 @@ pvs_src_map = {}
 
 def transform(test_method, sessions, agrregate_on_condition, is_worker_specific):
     """
-    Given the valid sessions from answer.csv, group votes per files, and per conditions.
-    Assumption: file name contains the condition name/number, which can be extracted using "condition_patten" .
-    :param sessions:
-    :return:
+    Return (per-clip rows, per-condition rows, per-worker vote dataframe) for sessions.
+
+    Use test_method and global question_name_suffix to select ratings.
+    agrregate_on_condition enables regex-based condition grouping;
+    is_worker_specific disables configured outlier removal.
     """
     data_per_file = {}
     global max_found_per_file
@@ -1619,6 +1490,7 @@ def transform(test_method, sessions, agrregate_on_condition, is_worker_specific)
             condition_dict = {k: tmp_n[k] for k in tmp_n.keys() & condition_keys}
             tmp = condition_dict.copy()
             condition_dict = collections.OrderedDict(sorted(condition_dict.items()))
+            # Aggregate marginal conditions as well as full combinations of condition keys.
             for num_combinations in range(len(condition_dict)):
                 combinations = list(itertools.combinations(condition_dict.values(), num_combinations + 1))
                 for combination in combinations:
@@ -1712,11 +1584,7 @@ def transform(test_method, sessions, agrregate_on_condition, is_worker_specific)
 
 
 def create_headers_for_per_file_report(test_method, condition_keys):
-    """
-    add default values in the dict
-    :param d:
-    :return:
-    """
+    """Return per-clip CSV headers for test_method, condition_keys, and observed vote count."""
     mos_name = method_to_mos[f"{test_method}{question_name_suffix}"]
     std_name = 'std' + question_name_suffix.split('acr')[-1]
     ci_name = '95%CI' + question_name_suffix.split('acr')[-1]
@@ -1731,11 +1599,7 @@ def create_headers_for_per_file_report(test_method, condition_keys):
 
 
 def calc_payment_stat(df):
-    """
-    Calculate the statistics for payments
-    :param df:
-    :return:
-    """
+    """Return (median active time as MM:SS, hourly pay) from df, or (None, None) without Reward."""
     if 'Reward' not in df.columns:
         return None, None
     
@@ -1756,11 +1620,7 @@ def calc_payment_stat(df):
 
 
 def calc_stats(input_file):
-    """
-    calc the statistics considering the time worker spend
-    :param input_file:
-    :return:
-    """
+    """Log time/payment summaries for the answer CSV input_file, split by sections shown."""
     df = pd.read_csv(input_file, low_memory=False)
     df_full = df.copy()
     overall_time, overall_pay = calc_payment_stat(df)
@@ -1794,22 +1654,13 @@ def calc_stats(input_file):
 
 
 def calc_correlation(cs, lab):
-    """
-    calc the spearman's correlation
-    :param cs:
-    :param lab:
-    :return:
-    """
+    """Return Spearman's rank correlation between aligned score sequences cs and lab."""
     rho, pval = spearmanr(cs, lab)
     return rho
 
 
 def number_of_unique_workers(answers, used):
-    """
-    return number of unique workers
-    :param answers:
-    :return:
-    """
+    """Return unique worker counts for decision rows answers and retained sessions used."""
     df = pd.DataFrame(answers)
     df.drop_duplicates('worker_id', keep='first', inplace=True)
 
@@ -1819,6 +1670,7 @@ def number_of_unique_workers(answers, used):
 
 
 def recover_submission_withoiut_matching_vcode(hit_ans, amt_ans, not_in_hitapp):
+    """Log possible assignment-ID matches for unmatched AMT rows; do not modify inputs."""
     # iterate over daraftame
     for index, row in not_in_hitapp.iterrows(): 
         # find the matching row in amt
@@ -1829,10 +1681,9 @@ def recover_submission_withoiut_matching_vcode(hit_ans, amt_ans, not_in_hitapp):
 
 def combine_amt_hit_server(amt_ans_path, hitapp_ans_path):
     """
-    Combine the answers from the AMT and the HIT_APP Server
-    :param amt_ans_path:
-    :param hitapp_ans_path:
-    :return:
+    Merge AMT and HIT App answer CSV paths by verification code; write diagnostics.
+
+    Return (merged CSV path, unmatched or duplicate-code AMT rows).
     """
     amt_ans = pd.read_csv(amt_ans_path, low_memory=False)
     hitapp_ans = pd.read_csv(hitapp_ans_path, low_memory=False)
@@ -1901,12 +1752,7 @@ def combine_amt_hit_server(amt_ans_path, hitapp_ans_path):
 
 
 def add_dmos_acrhr(agg_per_file_path, cfg):
-    """
-    Calculate the DMOS values for ACR-HR test
-    :param agg_per_file_path:
-    :param cfg:
-    :return:
-    """
+    """Add DMOS to the per-clip CSV using global reference mapping and cfg's rating scale."""
     global pvs_src_map
     df = pd.DataFrame({'keys':pvs_src_map.keys() ,'val':pvs_src_map.values()})
     df.to_csv(agg_per_file_path.replace('.csv', '_dict.csv'), index=False)
@@ -1935,13 +1781,10 @@ def add_dmos_acrhr(agg_per_file_path, cfg):
 
 def analyze_results(config, test_method, answer_path, amt_ans_path,  list_of_req, quality_bonus):
     """
-    main method for calculating the results
-    :param config:
-    :param test_method:
-    :param answer_path:
-    :param list_of_req:
-    :param quality_bonus:
-    :return:
+    Write screening, score, reliability, and bonus reports for the answer CSV.
+
+    config and test_method select analysis rules; amt_ans_path optionally joins
+    AMT results. list_of_req filters bonus statuses; quality_bonus enables quality payments.
     """
     global question_name_suffix
 
