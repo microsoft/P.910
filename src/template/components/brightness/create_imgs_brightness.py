@@ -14,11 +14,7 @@ import base64
 import pandas as pd
 
 def generate_rand_num(n):
-    """
-    Create n 3-digits random numbers
-    :param n:
-    :return:
-    """
+    """Return a list of n random three-digit integers."""
     nums = []
     for i in range(n):
         r = random.randint(100, 999)
@@ -27,11 +23,7 @@ def generate_rand_num(n):
 
 
 def level_to_rgb(level, background):
-    """
-    Converts internal concept of level to a gray color for text in RGB
-    :param level: range from 1 to 15
-    :return: tuple referring to (R, G, B)
-    """
+    """Return grayscale RGB above background for level 1-15, or None for an invalid level."""
     #Level goes from 1 to 15, starting from level1:(30,30,30), and getting darker with 1 point
     if level not in range(1, 16):
         return None
@@ -41,13 +33,7 @@ def level_to_rgb(level, background):
 
 
 def create_image(path, level, text, background):
-    """
-    Create an image and store it in the given path.
-    :param path:
-    :param level:
-    :param text:
-    :return:
-    """
+    """Write a numbered JPEG in path using level/background contrast and global font_name."""
     W, H = (500, 500)
     # create an empty image 500x500 px
     img = Image.new("RGB", (W, H), background)
@@ -64,6 +50,7 @@ def create_image(path, level, text, background):
 
 
 def create_image_shapes():
+    """Experimental shape-image prototype; currently fails before saving an image."""
     background = (15, 15, 15)
     W, H = (500, 500)
     # create an empty image 500x500 px
@@ -76,6 +63,7 @@ def create_image_shapes():
 
 
 def create_image_range(bg):
+    """Write numbered images for grayscale bg using global levels, numbers, and font."""
     background = (bg, bg, bg)
     levels = range(min_level, max_level+1)
     path_dir = f"pics_{bg}"
@@ -87,6 +75,7 @@ def create_image_range(bg):
 
 
 def get_color(background, level):
+    """Return an RGB tuple with level added to each background channel."""
     c = (background[0]+level, background[1]+level, background[2]+level)
     return c
 
@@ -97,6 +86,7 @@ TRIANGLE = 2
 
 
 def create_block(background, level, shape):
+    """Write tmp.png with a random circle/triangle or no shape at the given contrast."""
     canvas = Image.new('RGB', (100, 100), background)
     img_draw = ImageDraw.Draw(canvas)
     front_color = get_color(background, level)
@@ -111,6 +101,7 @@ def create_block(background, level, shape):
 
 
 def create_matrix_image(level):
+    """Write a 4x4 shape matrix at contrast level; return counts/filename in singleton sets."""
     backgrounds = [15, 72, 128, 185, 240]
     #levels = [2, 3, 4]
     # levels = [4]
@@ -142,10 +133,7 @@ def create_matrix_image(level):
 
 
 def method1_numbers():
-    """
-    create images with numbers
-    :return:
-    """
+    """Initialize number/font settings and write numbered brightness-test images."""
     global rand_nums, max_level, min_level, font_name
     font_name = "Roboto-Thin.ttf"
     max_level = 14
@@ -161,10 +149,7 @@ def method1_numbers():
 
 
 def method2_shapes():
-    """
-    create matrix of images with shapes
-    :return:
-    """
+    """Write ten shape matrices and a CSV of their counts and filenames."""
     list = []
     difference_to_bg = 5
     for i in range(10):
@@ -175,6 +160,7 @@ def method2_shapes():
 
 
 def print_matrix_name():
+    """Write name_to_nums.csv by matching encoded shape counts to known image names."""
     data =['Yzo0X3Q6MTA=','Yzo0X3Q6Mw==','Yzo0X3Q6Ng==','Yzo0X3Q6Nw==','Yzo0X3Q6OA==','Yzo1X3Q6Mg==','Yzo1X3Q6Mw==','Yzo1X3Q6NA==','Yzo1X3Q6Ng==','Yzo1X3Q6NQ==','Yzo1X3Q6Nw==','Yzo1X3Q6OA==','Yzo1X3Q6OQ==','Yzo2X3Q6Mg==','Yzo2X3Q6Mw==','Yzo2X3Q6NA==','Yzo2X3Q6Ng==','Yzo2X3Q6NQ==','Yzo2X3Q6Nw==','Yzo2X3Q6OA==','Yzo3X3Q6Mg==','Yzo3X3Q6Mw==','Yzo3X3Q6NA==','Yzo3X3Q6Ng==','Yzo3X3Q6NQ==','Yzo3X3Q6Nw==','Yzo3X3Q6OA==','Yzo4X3Q6Mg==','Yzo4X3Q6Mw==','Yzo4X3Q6NA==','Yzo4X3Q6Ng==','Yzo4X3Q6NQ==','Yzo4X3Q6Nw==','Yzo5X3Q6Mg==','Yzo5X3Q6MQ==','Yzo5X3Q6Mw==','Yzo5X3Q6NQ==','YzoxMF90OjM=','YzoxMV90OjM=','YzoxX3Q6MTI=','YzoxX3Q6Ng==','YzoxX3Q6NQ==','YzoxX3Q6Nw==','YzoyX3Q6MTA=','YzoyX3Q6Ng==','YzozX3Q6MTA=','YzozX3Q6NQ==','YzozX3Q6Nw==','YzozX3Q6OA==','YzozX3Q6OQ==']
     df = pd.DataFrame(columns=['name', 'c', 't'])
     for c in range (0,17):

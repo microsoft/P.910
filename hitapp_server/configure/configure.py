@@ -12,15 +12,14 @@ from utils.convert_file import convert_file
 from utils.download_file import download_file
 
 def parse_args():
-    """
-    Parse command line arguments.
-    """
+    """Return parsed CLI arguments, including the YAML configuration path."""
     parser = argparse.ArgumentParser()
     parser.add_argument('-c','--config', type=str, default='configs/online.yaml')
     args = parser.parse_args()
     return args
 
 def main():
+    """Read CLI-selected YAML and run its file conversions and downloads."""
     args = parse_args()
     with open(args.config, 'r') as f:
         config = yaml.safe_load(f)

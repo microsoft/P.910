@@ -33,11 +33,9 @@ default_font_path = os.path.abspath(join(
 
 def create_msg_video(cfg, des, org, font_path=default_font_path):
     """
-    Create a message video (duration 5 sec) to be added to the given original image
-    :param cfg:
-    :param des:
-    :param org:
-    :return:
+    Write score-message videos in des at org's resolution using font_path and cfg.
+
+    Return (score, video path) pairs; cfg controls scale, message, and duration.
     """
     # find out the resolution of sample video
     vid = cv2.VideoCapture(org)
@@ -70,15 +68,7 @@ def create_msg_video(cfg, des, org, font_path=default_font_path):
 
 
 def create_msg_img(cfg, score, des, v_width, v_height, font_path=default_font_path):
-    """
-    Create an image with the specified attention message from config file and the given size
-    :param cfg:
-    :param score:
-    :param des:
-    :param v_width:
-    :param v_height:
-    :return:
-    """
+    """Write cfg's score message at v_width/v_height using font_path in des; return image path."""
     title = "Attention:"
     # find a proper font size
     expected_text_width = v_width*0.8
@@ -127,11 +117,7 @@ def create_msg_img(cfg, score, des, v_width, v_height, font_path=default_font_pa
 
 
 def create_trap_db(cfg, source_folder, des, font_path=default_font_path):
-    """
-    Creates the trapping clips dataset
-    :param cfg: configuration file
-    :return:
-    """
+    """Write traps and a report in des from source_folder using cfg/font_path; return clip count."""
     if not os.path.exists(des):
         os.makedirs(des)
 
@@ -168,14 +154,7 @@ def create_trap_db(cfg, source_folder, des, font_path=default_font_path):
 
 
 def create_trap_stimulus(source, message, output, cfg):
-    """
-    Create a trapping clips stimulus
-    :param source: path to source stimuli from dataset
-    :param message: path to the message clip
-    :param output: path to output file
-    :param cfg: configuration
-    :return:
-    """
+    """Write source with an inserted message clip to output, using duration settings in cfg."""
     # find the source duration
     source_video = VideoFileClip(source)
     msg_video = VideoFileClip(message)

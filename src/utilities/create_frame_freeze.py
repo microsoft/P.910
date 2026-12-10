@@ -24,18 +24,22 @@ DEFAULT_GOP = 30
 
 class TempFileList:
     def __init__(self):
+        """Initialize the temporary-file cleanup registry."""
         self._filelist = []
 
     def mktemp(self, *, prefix='', suffix=''):
+        """Create and register a temporary file with prefix/suffix; return its path."""
         fd, fn = mkstemp(prefix=prefix, suffix=suffix)
         os.close(fd)
         self._filelist.append(fn)
         return fn
 
     def __enter__(self):
+        """Return this registry for use as a context manager."""
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
+        """Remove registered files on context exit without suppressing the body exception."""
         for f in self._filelist:
             try:
                 os.unlink(f)
@@ -80,9 +84,9 @@ def _get_bitrate_kbps(path):
 
 def _inflate_to_target_bitrate(src, dst, target_size_bytes, *, gop=DEFAULT_GOP):
     """
-    Re-encode *src* so the output file size closely matches *target_size_bytes*.
-    Uses target-bitrate mode with subtle noise to ensure the encoder reaches
-    the desired size even when content has high temporal redundancy.
+    Re-encode src to dst, targeting target_size_bytes with GOP length gop.
+
+    Add noise to increase encoder complexity for temporally redundant content.
     """
     duration = _probe_duration(src)
     target_bitrate = int(target_size_bytes * 8 / duration)
@@ -108,9 +112,10 @@ def _inflate_to_target_bitrate(src, dst, target_size_bytes, *, gop=DEFAULT_GOP):
 
 def generate_freeze_mask(n_frames, probability, freeze_duration, rng):
     """
-    Generate a per-frame freeze mask (0 = keep, 1 = freeze/repeat last frame).
-    Frame 0 is never frozen. Each freeze event freezes exactly *freeze_duration*
-    consecutive frames. Total frozen fraction is capped at *probability*.
+    Return n_frames flags (0=keep, 1=repeat) sampled with random generator rng.
+
+    Never freeze frame 0. Start events only below the target frozen fraction
+    probability; events last freeze_duration frames, truncated at the clip end.
     """
     mask = [0] * n_frames
     remaining_freeze = 0
@@ -132,9 +137,10 @@ def generate_freeze_mask(n_frames, probability, freeze_duration, rng):
 
 def apply_frame_freeze(input_mp4, output_mp4, seed=None):
     """
-    Apply frame freeze to a video. Frozen frames repeat the last unfrozen frame.
-    Output frame count equals input frame count.
-    Returns freeze statistics dict.
+    Write frame-frozen input_mp4 to output_mp4; return frame counts and freeze percent.
+
+    seed controls repeatability. Frozen frames repeat the last unfrozen frame;
+    output uses lossless FFV1, so output_mp4 must support that codec (e.g. MKV).
     """
     rng = np.random.default_rng(seed)
 
@@ -185,7 +191,7 @@ def apply_frame_freeze(input_mp4, output_mp4, seed=None):
 
 
 def process_single_video(input_mp4, out_directory, seed=None):
-    """Process one video: apply frame freeze and match source bitrate."""
+    """Write a seeded frozen clip in out_directory; return names, sizes, and freeze/bitrate stats."""
     src_size = os.path.getsize(input_mp4)
     src_name = os.path.basename(input_mp4)
     out_basename = f"{os.path.splitext(src_name)[0]}_freeze_{uuid.uuid4().hex[:8]}.mp4"
@@ -211,7 +217,7 @@ def process_single_video(input_mp4, out_directory, seed=None):
 
 
 def collect_input_files(input_path):
-    """Collect video files from a directory or CSV file."""
+    """Return MP4 paths from a directory or the src/gold_src column of a CSV."""
     if os.path.isdir(input_path):
         files = []
         for f in sorted(os.listdir(input_path)):
@@ -227,6 +233,7 @@ def collect_input_files(input_path):
 
 
 def main():
+    """Read CLI arguments, generate frozen clips, and write a CSV report."""
     parser = argparse.ArgumentParser(
         description='Apply frame freeze (discontinuity) to video clips with bitrate matching.')
     parser.add_argument('--input', required=True,
