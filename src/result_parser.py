@@ -894,8 +894,13 @@ def check_remote_desktop_usage(worker_list, use_sessions, filename):
     """
     Return updated (worker_list, use_sessions); export detections beside filename.
 
-    Exclude all sessions of workers with JS rdp_exist=1. Video-pair failures
-    or dropped frames >=0.5% are report-only and do not exclude sessions.
+    Inspect only use_sessions, which has already excluded failed sessions.
+    A JS rdp_exist=1 flag there excludes all sessions of that worker; flags on
+    sessions outside use_sessions do not trigger exclusion.
+
+    Evaluate video pairs and dropped frames only for retained sessions with a
+    nonempty answer.rdps_pair1. Pair failures or dropped frames >=0.5% are
+    report-only and do not exclude sessions.
     """
     rdp_sessions = []
     rdp_workers = set()

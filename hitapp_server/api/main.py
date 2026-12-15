@@ -121,8 +121,9 @@ async def create_project(response: Response,
     """
     Store uploaded HTML/CSV and project settings; queue HIT creation.
 
-    Set the base URL from request and redirect to project status; background_tasks
-    schedules generation using num_assignment, project_name, and platform.
+    Set the base URL from request and redirect to project status. Queue one HIT
+    per CSV row using the uploaded files and a hash of project_name as the type ID.
+    Store num_assignment and platform as project metadata, not generation controls.
     """
     set_base_url(request.headers['referer'])
     with conn.cursor() as cursor:
@@ -302,7 +303,13 @@ def get_amt_data(request: Request, response: Response, id: int):
 
 @app.post("/answers/{project_id}")
 async def add_answer(response: Response, info : Request, x_real_ip: str = Header(None, alias='X-Real-IP')):
-    """Store form fields from info and return a verification-code dict; IP logging is disabled."""
+    """
+    Store answers from info's JSON body and return a verification-code dict.
+
+    Require a JSON array of objects with name and value keys, not form-encoded
+    data. Include HITTypeId, HITId, WorkerId, AssignmentId, and ProjectId metadata;
+    other fields are processed by json_formater. IP logging is disabled.
+    """
     req_info = await info.json()
     key_data, answers = json_formater(req_info, 'Answer.')
     with conn.cursor() as cursor:

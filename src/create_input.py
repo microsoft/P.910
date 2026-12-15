@@ -156,7 +156,9 @@ def add_clips_balanced_block_ccr(clips, refs, condition_pattern, keys, n_clips_p
     Fill output_df with balanced processed/reference pairs; return None.
 
     Use condition_pattern and comma-separated keys to group clips into sessions
-    of n_clips_per_session, preserving their positional pairing with refs.
+    of n_clips_per_session. Look up each reference by the clip URL's first index
+    in clips; repeated URLs always use the first occurrence's reference, even
+    when later occurrences have different positional references in refs.
     """
     # create the structure only using clips
     add_clips_balanced_block(clips, condition_pattern, keys, n_clips_per_session, output_df)
@@ -172,7 +174,12 @@ def add_clips_balanced_block_ccr(clips, refs, condition_pattern, keys, n_clips_p
 
 
 def add_clips_random(clips, n_clips_per_session, output_df):
-    """Fill output_df with shuffled clip sessions, repeating clips to fill the last."""
+    """
+    Fill output_df with shuffled clip sessions of n_clips_per_session.
+
+    Repeat clips to fill complete sessions before shuffling the entire array;
+    repeated clips can appear in any session, not only the last.
+    """
     n_clips = clips.count()
     n_sessions = math.ceil(n_clips / n_clips_per_session)
     needed_clips = n_sessions * n_clips_per_session
