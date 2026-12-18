@@ -98,6 +98,23 @@ Run these steps on the VM.
 	```
 
 7. Open `https://<your DNS name>/index.html` and log in with the user and password from step 4.
+	Always open the admin pages with the DNS name, not the IP address or `localhost`: the server takes its host name from the
+	first admin page you open after each start, and writes it into the HIT URLs of new projects.
+
+## Settings for your installation
+
+No host name is written in the code. These are the values tied to an installation:
+
+| Setting | Where | What to do |
+|---|---|---|
+| Database passwords | `.env`: `POSTGRES_PASSWORD`, `APP_DB_PASS` | Required. Set your own (step 2). |
+| Admin user and password | `front-end/.htpasswd` | Required. Create it (step 4). |
+| TLS certificate | Host folder `/etc/cert` (mounted in `docker-compose.yml`) and file name `hitapp.pem` (`ssl_certificate` and `ssl_certificate_key` in `front-end/nginx.conf`) | Required. Put the certificate at `/etc/cert/hitapp.pem`, or change the folder in `docker-compose.yml` and the file name in `front-end/nginx.conf` (step 5). |
+| Host name in HIT URLs and download links | Not configured. `set_base_url` in `api/main.py` takes it from the first admin page opened after each start. | Open the admin pages with your DNS name (step 7). |
+| Ports | `ports` of `frontend` in `docker-compose.yml`: 80 and 443 | Optional. |
+| Largest upload | `client_max_body_size 20M` in `front-end/nginx.conf` | Optional. Raise it for larger templates or CSV files. |
+| Backup retention | `-mtime +30` in `backup_database.sh` (30 days) | Optional. |
+| jQuery and Bootstrap | Versions and URLs in `download_assets.sh` and, for the AMT page, `configure/configs/online.yaml` | Optional. |
 
 ## Backups
 
@@ -138,8 +155,9 @@ Copy both files to storage outside the VM. They contain the participants' answer
 	tar -xzf static_<date>_<time>.tar.gz
 	```
 
-Links stored for existing projects (HIT URLs, download links) contain the host name of the old server. Give the new VM the
-same DNS name, or the links of old projects stop working.
+If the new VM has another DNS name, projects created on the old server keep the old name in their HIT URLs (the links posted
+on the crowdsourcing platform) and in the HIT list links on their project page. The HIT pages themselves use relative links,
+and the answer download link gets the new name when you export the answers again.
 
 ## Upgrade a server that runs an older version
 
