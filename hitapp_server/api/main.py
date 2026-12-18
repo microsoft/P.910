@@ -6,44 +6,33 @@
 @author: Babak Naderi
 """
 
-from fastapi import FastAPI,  Response, Request,  status, BackgroundTasks,  Header
+from fastapi import FastAPI,  Response, Request,  status, BackgroundTasks, Header
 from fastapi import Form
 from fastapi.staticfiles import StaticFiles
-import psycopg2
 from psycopg2.extras import RealDictCursor
+from psycopg2.pool import ThreadedConnectionPool
 import time,random
 import hashlib
+import uuid
 import aiofiles
 import os
-from jinja2 import Environment, Template, FileSystemLoader
+import re
+from jinja2 import Template
 import csv
 import json
 from shutil import copyfile
-from fastapi.responses import RedirectResponse
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse, JSONResponse
 from pathlib import Path
+from urllib.parse import urlparse
 from datetime import datetime
 import pandas as pd
 from fastapi import File, UploadFile
+from bs4 import BeautifulSoup
+from contextlib import contextmanager
+from typing import List
 
 app = FastAPI()
 
-
-#origins = [
-#    "",
-#    "http://localhost",
-#    "localhost",
-#    "http://localhost:8000",
-#   "http://localhost:8080"
-#]
-
-#app.add_middleware(
-#    CORSMiddleware,
-#    allow_origins=origins,
-#    allow_credentials=True,
-#    allow_methods=["*"],
-#    allow_headers=["*"]
-#)
 
 BASE_DIR = Path(__file__).resolve().parent
 app.mount("/static", StaticFiles(directory=Path(BASE_DIR, "static")), name="static")
@@ -57,12 +46,9 @@ while True:
 
         current_time = now.strftime("%H:%M:%S")
         print("Current Time =", current_time)
-        #if not 'POSTGRES_SERVER' in os.environ:
-        #    load_dotenv('../.env')
-        #    os.environ['POSTGRES_SERVER'] = 'localhost'
-        #    print("no environment variable")
 
-        conn = psycopg2.connect(host=os.environ['POSTGRES_SERVER'],
+
+        db_pool = ThreadedConnectionPool(minconn=1, maxconn=10, host=os.environ['POSTGRES_SERVER'],
                                 port=os.environ['POSTGRES_PORT'],
                                 dbname=os.environ['APP_DB_NAME'],
                                 user=os.environ['APP_DB_USER'],
@@ -77,6 +63,63 @@ while True:
         time.sleep(2)
 
 
+@contextmanager
+def db_cursor():
+    """
+    Check out a database connection from the pool and provide a cursor.
+
+    Guards against a connection being returned to the pool in an aborted or
+    idle-in-transaction state: on success the transaction is committed, on any error it is
+    rolled back, and the connection is always returned to the pool.
+
+    :return: A psycopg2 cursor for use within the context.
+    """
+    connection = db_pool.getconn()
+    try:
+        cursor = connection.cursor()
+        try:
+            yield cursor
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            cursor.close()
+    finally:
+        db_pool.putconn(connection)
+
+
+CSRF_PROTECTED_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+@app.middleware("http")
+async def csrf_origin_guard(request: Request, call_next):
+    """
+    Block cross-origin state-changing requests to admin endpoints (CSRF defense).
+
+    The admin surface is protected only by HTTP Basic auth, which browsers re-send automatically,
+    so admin mutations need an origin check. For POST/PUT/PATCH/DELETE requests whose path starts
+    with '/admin/', if an Origin or Referer header is present it must resolve to a host that matches
+    the request Host; a mismatch, or an opaque/unparseable origin (e.g. "Origin: null" from a
+    sandboxed form), is rejected with 403. Requests carrying neither header (same-origin edge cases or
+    non-browser API clients, which are not a CSRF vector) are allowed through. Host matching is by
+    hostname only, since nginx forwards Host as "$host:$server_port" while browsers omit the
+    default port from Origin/Referer.
+
+    :param request: The incoming request.
+    :param call_next: The next handler in the middleware chain.
+    :return: The downstream response, or a 403 JSON response for a blocked cross-origin request.
+    """
+    if request.method in CSRF_PROTECTED_METHODS and request.url.path.startswith('/admin/'):
+        source = request.headers.get('origin') or request.headers.get('referer')
+        host = request.headers.get('host')
+        if source and host:
+            source_host = urlparse(source).hostname
+            if source_host is None or source_host != host.split(':')[0]:
+                return JSONResponse(status_code=403, content={'detail': 'Cross-origin request blocked.'})
+    return await call_next(request)
+
+
 @app.get("/")
 async def root():
     """Return the service welcome message."""
@@ -84,7 +127,7 @@ async def root():
 
 
 @app.get("/version")
-def test():
+def version():
     """Return the API version."""
     return {'version': '0.1'}
 
@@ -107,9 +150,36 @@ def set_base_url(url):
             print("-----------------------")
             return
 
+@app.post("/upload-test")
+async def upload_test(request: Request) -> Response:
+    """
+    Drain the request body and return 204.
+    Send as: Content-Type: application/octet-stream
+    """
+    async for _ in request.stream():   # consume without storing
+        pass
+    return Response(status_code=204)
+
+@app.post("/upload-test/instrumented")
+async def upload_test_instrumented(request: Request):
+    """
+    Same as /upload-test, but returns JSON with bytes + server-side Mbps.
+    Useful for debugging or cross-checking the client calculation.
+    """
+    start = time.perf_counter()
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+    ms = (time.perf_counter() - start) * 1000.0
+    mbps = (total * 8) / (ms / 1000.0) / 1e6 if ms > 0 else 0.0
+    return {
+        "bytes_received": total,
+        "duration_ms": round(ms, 2),
+        "throughput_mbps": round(mbps, 2),
+    }
 
 
-@app.post("/projects")
+@app.post("/admin/projects")
 async def create_project(response: Response,
                          request: Request,
                          background_tasks: BackgroundTasks,
@@ -117,18 +187,26 @@ async def create_project(response: Response,
                          csv_variables: UploadFile = File(...),
                          project_name: str = Form(...),
                          num_assignment: int = Form(...),
-                         platform: str = Form(...)):
+                         platform: str = Form(...),
+                         kv_key: List[str] = Form([]),
+                         kv_value: List[str] = Form([])):
     """
     Store uploaded HTML/CSV and project settings; queue HIT creation.
 
-    Set the base URL from request and redirect to project status. Queue one HIT
-    per CSV row using the uploaded files and a hash of project_name as the type ID.
-    Store num_assignment and platform as project metadata, not generation controls.
+    Save the uploads under a unique hashed name, insert the project as CREATING, and redirect to its
+    status page. kv_key/kv_value pairs are applied to every HIT like constant CSV columns.
+    num_assignment caps the answers per HIT served by random_hit; platform selects the HIT URL
+    format and the publishing page ('PL' for Prolific).
     """
     set_base_url(request.headers['referer'])
-    with conn.cursor() as cursor:
-        response.status_code = status.HTTP_202_ACCEPTED
-        hash_name = int(hashlib.sha256(project_name.encode('utf-8')).hexdigest(), 16) % 10**15
+    # extra key/value pairs from the UI, applied to every HIT like constant CSV columns
+    extra_columns = {}
+    for k, v in zip(kv_key, kv_value):
+        k = k.strip()
+        if k:
+            extra_columns[k] = v
+    with db_cursor() as cursor:
+        hash_name = int(hashlib.sha256((project_name + uuid.uuid4().hex).encode('utf-8')).hexdigest(), 16) % 10**15
 
         out_file_path_html = f"{BASE_DIR}/static/projects/{hash_name}.html"
         out_file_path_csv = f"{BASE_DIR}/static/projects/{hash_name}.csv"
@@ -146,155 +224,319 @@ async def create_project(response: Response,
         cursor.execute("""INSERT INTO "Projects"(name, html_template_path, input_csv_path, n_assignment, status, platform) VALUES(%s, %s, %s, %s, %s, %s) RETURNING id""",
                        (project_name, out_file_path_html, out_file_path_csv, num_assignment, "CREATING", platform))
 
-        conn.commit()
         project_id = cursor.fetchone()['id']
-        print(project_id)
-        background_tasks.add_task(create_hits, project_id, hash_name, out_file_path_html, out_file_path_csv)
+        background_tasks.add_task(create_hits, project_id, hash_name, out_file_path_html, out_file_path_csv, platform, extra_columns)
         #return {"message":f"done: {project_id}"}
         #res = RedirectResponse(f'{BASE_URL}/static/html/project_status.html?id={project_id}')
-        res = RedirectResponse(f'../project_status.html?id={project_id}')
+        res = RedirectResponse(f'../../project_status.html?id={project_id}')
         res.status_code = status.HTTP_302_FOUND
         return res
 
 
 def generate_hit_id(row):
-    """Return a randomized MD5 identifier from a CSV row's string values."""
+    """Return a randomized SHA-256 identifier from a CSV row's string values."""
     flatten_row = ''.join(row.values())+str(random.randint(1000, 9999))
-    return hashlib.md5(flatten_row.encode()).hexdigest()
+    return hashlib.sha256(flatten_row.encode()).hexdigest()
 
 
-def get_customized_html(hit_app_template, row):
-    """Return the task template rendered with one CSV row's variables."""
-    return hit_app_template.render(row)
+_UPLOADED_TEMPLATE_VAR = re.compile(r'\$\{([^${}]*)\}')
 
 
-async def create_hits(project_id, project_name, html_template, input_csv):
+def get_customized_html(template_text, row):
+    """
+    Substitute ${key} placeholders in an uploaded HIT template using ONLY the provided keys
+    (CSV columns + key/value pairs, i.e. the 'row' dict).
+
+    This is a plain string replacement with no template-engine evaluation, so an uploaded
+    template cannot execute server-side code (prevents template injection / RCE). A ${...}
+    whose key is not provided renders as empty, matching the previous behaviour for
+    undefined variables.
+
+    :param template_text: The raw uploaded HIT template text.
+    :param row: Dict of substitution values (CSV columns merged with key/value pairs).
+    :return: The template text with ${key} placeholders replaced.
+    """
+    def repl(match):
+        """Return the row value for one ${key} match, or an empty string."""
+        key = match.group(1).strip()
+        value = row.get(key)
+        return str(value) if value is not None else ''
+    return _UPLOADED_TEMPLATE_VAR.sub(repl, template_text)
+
+
+def get_script_hash(html_content, script_id):
+    """Return the stripped text and SHA-256 hex digest of the script with script_id, or (None, None)."""
+    soup = BeautifulSoup(html_content, "html.parser")
+    script_tag = soup.find("script", id=script_id)
+    if script_tag:
+        script_content = script_tag.string.strip()
+        hash_object = hashlib.sha256(script_content.encode())
+        script_hash = hash_object.hexdigest()
+        return script_content, script_hash
+    return None, None
+
+
+async def create_hits(project_id, project_name, html_template, input_csv, platform, extra_columns=None):
     """
     Write task HTML and publishing files from html_template and input_csv paths.
 
-    Store HITs under project_id, use project_name as their type ID, and mark the project ready.
+    Runs in the background. Render one HIT page per CSV row (extra_columns override CSV columns of
+    the same name), store the HITs under project_id with project_name as their type ID, and mark the
+    project CREATED. For platform 'PL' (Prolific) the URL list has no header row and the Prolific
+    description page is published.
     """
+    ids =["js_part1", "js_part2", "js_part3"]
     print('start background task')
-    with conn.cursor() as cursor:
-        config = {}
-        config['hit_type_id'] = project_name
-        config['project_id'] = project_id
-        tmp = os.path.split(os.path.abspath(html_template))
-        env = Environment(loader=FileSystemLoader(searchpath=tmp[0]), variable_start_string='${', variable_end_string='}')
+    config = {}
+    config['hit_type_id'] = project_name
+    config['project_id'] = project_id
+    if platform == 'PL':
+        postfix = 'campaign_id=prolific'
+    else:
+        postfix = 'assignmentId={0}&campaign_id=hit_app_server'
+    with open(html_template, encoding="utf8") as f:
+        hit_app_template_text = f.read()
 
-        hit_app_template = env.get_template(tmp[1])
+    async with aiofiles.open(f'{BASE_DIR}/res/frame_template.html', 'r', encoding="utf8") as file:
+        form_row = await file.read()
+        file.seek(0)
+    form_template = Template(form_row)
 
-        async with aiofiles.open(f'{BASE_DIR}/res/frame_template.html', 'r', encoding="utf8") as file:
-            form_row = await file.read()
-            file.seek(0)
-        form_template = Template(form_row)
+    print('Start by create_hits...')
+    hit_urls = []
+    hit_records = []
+    with open(input_csv, encoding="utf8") as csvfile:
+        reader = csv.DictReader(csvfile)
+        for row in reader:
+            row = dict(row)
+            if extra_columns:
+                # key/value pairs override CSV columns of the same name
+                row.update(extra_columns)
+            hit_id = f'{config["hit_type_id"]}_{generate_hit_id(row)}'
+            config['hit_id'] = hit_id
 
-        print('Start by create_hits...')
-        hit_urls = []
-        with open(input_csv, encoding="utf8") as csvfile:
-            reader = csv.DictReader(csvfile)
-            # lowercase the fieldnames
-            # reader.fieldnames = [field.strip().lower() for field in reader.fieldnames]
-            for row in reader:
-                print(f'start by row: {row}')
-                row = dict(row)
-                hit_id = f'{config["hit_type_id"]}_{generate_hit_id(row)}'
-                config['hit_id'] = hit_id
+            config['html'] = get_customized_html(hit_app_template_text, row)
+            config['platform'] = platform
+            form_html = form_template.render(cfg=config)
+            out_path = os.path.join(f'{BASE_DIR}/static/hits', hit_id + '.html')
+            hashes = ''
+            for id in ids:
+                tag, h = get_script_hash(form_html, id)
+                hashes = hashes + f"sha256-{h};"
 
-                config['html'] = get_customized_html(hit_app_template, row)
-                form_html = form_template.render(cfg=config)
-                out_path = os.path.join(f'{BASE_DIR}/static/hits', hit_id + '.html')
-
-                async with aiofiles.open(out_path, 'w', encoding="utf8") as file:
-                    await file.write(form_html)
-                config.pop('html', None)
-                tmp_row = row.copy()
-                tmp_row['hit_type_id'] = project_name
-                inputs = {f"Input.{key}": val for key, val in tmp_row.items()}
-                #url = f'{BASE_URL}/static/hits/{hit_id}.html?assignmentId='+'{0}'+'&campaign_id=hit_app_server'
-                url = f'{BASE_URL}/static/hits/{hit_id}.html?assignmentId=' + '{0}' + '&campaign_id=hit_app_server'
-                hit_urls.append({'url': url})
-                cursor.execute("""INSERT INTO "Hits"(project_id, inputs, hash_id) VALUES(%s, %s, %s)""",
-                               (project_id,  json.dumps(inputs), hit_id))
-        conn.commit()
-        csv_path = f'static/downloads/data_{project_name}.csv'
-        html_path = f'static/downloads/AMT_{project_name}.html'
-        await write_dict_as_csv(hit_urls, f'{BASE_DIR}/{csv_path}')
+            form_html = form_html.replace("#hash_s_js_all#", hashes)
+            async with aiofiles.open(out_path, 'w', encoding="utf8") as file:
+                await file.write(form_html)
+            config.pop('html', None)
+            tmp_row = row.copy()
+            tmp_row['hit_type_id'] = project_name
+            inputs = {f"Input.{key}": val for key, val in tmp_row.items()}
+            url = f'{BASE_URL}/static/hits/{hit_id}.html?{postfix}'
+            hit_urls.append({'url': url})
+            hit_records.append((project_id, json.dumps(inputs), hit_id))
+    csv_path = f'static/downloads/data_{project_name}.csv'
+    html_path = f'static/downloads/AMT_{project_name}.html'
+    # if platform == 'PL': header=false otherwise true
+    await write_dict_as_csv(hit_urls, f'{BASE_DIR}/{csv_path}', header=False if platform == 'PL' else True)
+    if platform == 'PL':
+        copyfile(f'{BASE_DIR}/res/prolific_description.html', f'{BASE_DIR}/{html_path}')
+    else:
         copyfile(f'{BASE_DIR}/res/HIT_app_rand_assignment.html', f'{BASE_DIR}/{html_path}')
 
-        data_for_amt = {'csv':f'{BASE_URL}/{csv_path}',
-                'html':f'{BASE_URL}/{html_path}'}
-        # record the list of urls
+    data_for_amt = {'csv': f'{BASE_URL}/{csv_path}',
+            'html': f'{BASE_URL}/{html_path}'}
 
+    # persist the HITs and finalize the project in a single short DB transaction
+    with db_cursor() as cursor:
+        for record in hit_records:
+            cursor.execute("""INSERT INTO "Hits"(project_id, inputs, hash_id) VALUES(%s, %s, %s)""",
+                           record)
         cursor.execute("""UPDATE "Projects" SET  data_for_amt =%s, n_hits=%s, status=%s WHERE id =%s""",
                        (json.dumps(data_for_amt), len(hit_urls), "CREATED", project_id))
-        conn.commit()
 
 
-@app.get("/projects")
+@app.get("/admin/projects")
 def list_project(request: Request, skip: int = 0, limit: int = 20):
-    """Return newest-first projects with skip/limit pagination; infer base URL from request."""
+    """Return newest-first projects with skip/limit pagination, without stored file paths."""
     set_base_url(request.headers['referer'])
     projects = []
-    with conn.cursor() as cursor:
+    with db_cursor() as cursor:
         cursor.execute("""SELECT * FROM "Projects" order by created_at DESC LIMIT %s OFFSET %s""", (limit, skip))
         for project in cursor.fetchall():
+            project.pop('html_template_path', None)
+            project.pop('input_csv_path', None)
             projects.append(project)
         return projects
 
 
-@app.get("/projects/{id}")
+@app.get("/admin/projects/{id}")
 def get_project(request: Request, id: int):
-    """Return the project record for id; infer base URL from request."""
+    """Return the project record for id without stored file paths; infer base URL from request."""
     set_base_url(request.headers['referer'])
-    with conn.cursor() as cursor:
-        print(id)
+    with db_cursor() as cursor:
         cursor.execute("""SELECT * FROM "Projects" where id =%s """, (str(id), ))
         project = cursor.fetchone()
-        return{'project': project}
-    
-@app.get("/projects/{id}/answers/download")
-def get_project_results(request: Request, id:int, background_tasks: BackgroundTasks):
-    """Queue answer-CSV export for project id via background_tasks; return None."""
-    set_base_url(request.headers['referer'])
-    background_tasks.add_task(create_ans_csv, id)
+        if project:
+            project.pop('html_template_path', None)
+            project.pop('input_csv_path', None)
+        return {'project': project}
 
+@app.get("/projects/{id}/random_hit")
+def get_random_hit(request: Request, id: int, worker_id: str = None):
+    """
+    Redirect to a random HIT of project id that still needs answers.
+
+    worker_id defaults to the w_id cookie; when known, HITs this worker already answered are skipped.
+    Return a message instead when the project does not exist or no HIT is available.
+    """
+    #set_base_url(request.headers['referer'])
+    if worker_id is None:
+        worker_id = request.cookies.get('w_id')
+    wid = ""
+    with db_cursor() as cursor:
+        cursor.execute("""SELECT COUNT(*) FROM "Projects" WHERE id = %s""", (id,))
+        project_exists = cursor.fetchone()['count'] > 0
+        
+        if not project_exists:
+            return {"message": "Project not found."}
+        
+        if worker_id:
+            wid = "&user_id="+worker_id
+            cursor.execute("""SELECT "Hits".hash_id FROM "Hits" 
+                                LEFT JOIN "Answers" ON "Hits".hash_id = "Answers"."HITId" 
+                                AND "Answers"."WorkerId" = %s 
+                                WHERE "Hits".project_id = %s 
+                                AND "Answers".id IS NULL 
+                                AND (SELECT COUNT(*) FROM "Answers" WHERE "Answers"."HITId" = "Hits".hash_id) < 
+                                    (SELECT n_assignment FROM "Projects" WHERE id = %s)
+                                ORDER BY RANDOM() LIMIT 1""", (worker_id, id, id))
+        else:
+            cursor.execute("""SELECT "Hits".hash_id FROM "Hits" 
+                                WHERE "Hits".project_id = %s 
+                                AND (SELECT COUNT(*) FROM "Answers" WHERE "Answers"."HITId" = "Hits".hash_id) < 
+                                    (SELECT n_assignment FROM "Projects" WHERE id = %s)
+                                ORDER BY RANDOM() LIMIT 1""", (id, id))
+        
+        hit = cursor.fetchone()
+        if hit:
+            hit_url = f'{BASE_URL}/static/hits/{hit["hash_id"]}.html?'+'assignmentId={0}&campaign_id=hit_app_server'+wid
+            return RedirectResponse(hit_url)
+        else:
+            return {"message": "No available HITs for this worker."}
+
+
+@app.get("/projects/{id}/answer_exists")
+def answer_exists(id: int, hit_id: str, worker_id: str = None):
+    """
+    Check whether an answer already exists for a given HIT and worker within a project.
+
+    Server-side replacement for the client localStorage duplicate check: a worker who has
+    already submitted an answer for this HIT must not be allowed to answer it again.
+
+    :param id: The project id.
+    :param hit_id: The HIT identifier (matches "Answers"."HITId" / "Hits".hash_id).
+    :param worker_id: The worker identifier (Prolific PID or local worker id).
+    :return: A dict with "answered" (bool) and "count" (number of matching answers).
+    """
+    if worker_id is None or worker_id == "":
+        return {"answered": False, "count": 0}
+    with db_cursor() as cursor:
+        cursor.execute(
+            """SELECT COUNT(*) as count FROM "Answers"
+               WHERE "ProjectId" = %s AND "HITId" = %s AND "WorkerId" = %s""",
+            (id, hit_id, worker_id))
+        result = cursor.fetchone()
+        count = result['count']
+        return {"answered": count > 0, "count": count}
+
+
+@app.post("/admin/projects/{id}/answers/download")
+def get_project_results(request: Request, id:int, background_tasks: BackgroundTasks):
+    """Queue answer-CSV export for project id via background_tasks; return the request time."""
+    set_base_url(request.headers['referer'])
+    request_time = datetime.now()
+    print(f"Download requested for project {id} at {request_time}")
+    background_tasks.add_task(create_ans_csv, id)
+    return {"request_time": request_time.isoformat()}
 
 async def create_ans_csv(project_id):
-    """Write joined answer/input rows for project_id and update the database download link."""
+    """
+    Write joined answer/input rows for project_id and update the project's answer link.
+
+    Answers with an unknown HITId are skipped, and the internal dedup_exempt flag is not exported.
+    """
+    print('start background task to create answer csv')
     hits = {}
     # get the HITs
-    with conn.cursor() as cursor:
+    with db_cursor() as cursor:
         cursor.execute("""SELECT inputs, hash_id FROM "Hits" where "project_id" = %s """, (project_id, ))
         for hit in cursor.fetchall():
             hits[hit['hash_id']] = hit['inputs']
     # create the answer csv
     answers = []
-    with conn.cursor() as cursor:
+    print(f"Project {project_id} has {len(hits)} hits")
+    with db_cursor() as cursor:
         cursor.execute("""SELECT * FROM "Answers" where "ProjectId" = %s """, (project_id, ))
         for ans in cursor.fetchall():
             ans_part = ans.pop('Answer')
-            tmp = hits[ans['HITId']]
+            ans.pop('dedup_exempt', None)  # internal dedup flag, not part of the exported answer data
+            tmp = hits.get(ans['HITId'])
+            if tmp is None:
+                print(f"Skipping answer with unknown HITId {ans['HITId']}")
+                continue
             answers.append({**ans, **ans_part, **tmp})
-        ans_path = f'static/downloads/Batch_{project_id}.csv'
-        await write_dict_as_csv(answers, f'{BASE_DIR}/{ans_path}')
-        cursor.execute("""UPDATE "Projects" SET  answer_link =%s, answer_link_created_at=NOW() """,
-                       (BASE_URL+"/"+ans_path,))
-        conn.commit()
+    
+    ans_path = f'static/downloads/Batch_{project_id}.csv'
+    print ("start writing answers to csv")
+    await write_dict_as_csv(answers, f'{BASE_DIR}/{ans_path}')
+    print ("done writing answers to csv")
+    
+    with db_cursor() as cursor:
+        cursor.execute("""UPDATE "Projects" SET  answer_link =%s, answer_link_created_at=NOW() WHERE "id"=%s RETURNING answer_link_created_at """,
+                       (BASE_URL+"/"+ans_path, project_id))
+        if cursor.rowcount == 0:
+            print(f'No project with id={project_id}; nothing updated')
+        else:
+            db_now: datetime = cursor.fetchone()['answer_link_created_at']
+            print(f"[DB] answer_link_created_at = {db_now}")
+    
+    print("finished creating answer csv")
 
 
-async def write_dict_as_csv(dic_to_write, file_name):
-    """Write dict rows to file_name as CSV, replacing missing values with empty strings."""
+_FORMULA_PREFIXES = ('=', '+', '-', '@', '\t', '\r')
+
+
+def escape_csv_formula(value):
+    """
+    Neutralize spreadsheet formula injection in exported CSV cells.
+
+    A cell whose value begins with '=', '+', '-', '@', TAB or CR can be executed as a formula
+    when the exported CSV is opened in Excel/Sheets. Prefixing such string values with a single
+    quote makes the spreadsheet treat them as text.
+
+    :param value: The cell value.
+    :return: The value, prefixed with a single quote if it could be interpreted as a formula.
+    """
+    if isinstance(value, str) and value and value[0] in _FORMULA_PREFIXES:
+        return "'" + value
+    return value
+
+
+async def write_dict_as_csv(dic_to_write, file_name, header=True):
+    """Write dict rows to file_name as CSV, with empty strings for missing values and escaped formulas."""
     df = pd.DataFrame(dic_to_write)
     df = df.fillna("")
-    df.to_csv(file_name, index=False)
+    
+    for col in df.columns:
+        df[col] = df[col].map(escape_csv_formula)
+    df.to_csv(file_name, index=False, header=header)
 
 
-@app.get("/projects/{id}/answers/count")
+@app.get("/admin/projects/{id}/answers/count")
 def get_amt_data(request: Request, response: Response, id: int):
-    """Return the submitted-answer count for project id using request's base URL."""
+    """Return the submitted-answer count for project id; infer base URL from request."""
     set_base_url(request.headers['referer'])
-    with conn.cursor() as cursor:
+    with db_cursor() as cursor:
         cursor.execute("""SELECT count(id) as count FROM "Answers" where "ProjectId"=%s """, (id,))
         result = cursor.fetchone()
         print(result)
@@ -304,27 +546,41 @@ def get_amt_data(request: Request, response: Response, id: int):
 @app.post("/answers/{project_id}")
 async def add_answer(response: Response, info : Request, x_real_ip: str = Header(None, alias='X-Real-IP')):
     """
-    Store answers from info's JSON body and return a verification-code dict.
+    Store a submitted answer, deduplicating on (ProjectId, WorkerId, HITId).
 
-    Require a JSON array of objects with name and value keys, not form-encoded
-    data. Include HITTypeId, HITId, WorkerId, AssignmentId, and ProjectId metadata;
-    other fields are processed by json_formater. IP logging is disabled.
+    On the first submission the row is inserted with a freshly generated validation code. If the
+    same worker re-submits the same HIT (unique conflict), the stored answer is overwritten with the
+    new submission, but the original validation code is preserved and returned, so a worker who is
+    re-served a HIT always receives the same code. The operation is a single atomic UPSERT, which is
+    race-safe against concurrent duplicate submissions.
+
+    :param response: FastAPI response object.
+    :param info: Incoming request carrying the answer payload as JSON.
+    :param x_real_ip: Client IP forwarded by the proxy, masked to a /24 before storage.
+    :return: A dict with the worker's validation code under the 'vcode' key.
     """
     req_info = await info.json()
     key_data, answers = json_formater(req_info, 'Answer.')
-    with conn.cursor() as cursor:
+    with db_cursor() as cursor:
         v_code = generate_vcode()
-        answers['v_code'] = v_code     
-        # annonymize the ip, uncomment it if you want to log this information in the answer table
-        #answers['X-Real-IP'] = '.'.join(x_real_ip.split('.')[:-1])+'.0/24'
+        answers['v_code'] = v_code
+        if x_real_ip is not None:
+            answers['X-Real-IP'] = '.'.join(x_real_ip.split('.')[:-1])+'.0/24'
         cursor.execute(
-            """INSERT INTO "Answers"("HITTypeId", "HITId", "Answer", "AssignmentStatus", "WorkerId", 
-            "AssignmentId", "ProjectId") VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+            """INSERT INTO "Answers"("HITTypeId", "HITId", "Answer", "AssignmentStatus", "WorkerId",
+            "AssignmentId", "ProjectId") VALUES (%s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT ("ProjectId", "WorkerId", "HITId") WHERE dedup_exempt = false DO UPDATE SET
+                "Answer" = jsonb_set(EXCLUDED."Answer"::jsonb, '{v_code}',
+                    COALESCE("Answers"."Answer"::jsonb -> 'v_code', EXCLUDED."Answer"::jsonb -> 'v_code'))::json,
+                "AssignmentId" = EXCLUDED."AssignmentId",
+                "AssignmentStatus" = EXCLUDED."AssignmentStatus",
+                "HITTypeId" = EXCLUDED."HITTypeId",
+                "SubmitTime" = now()
+            RETURNING "Answer" ->> 'v_code' AS v_code""",
             (key_data["HITTypeId"], key_data["HITId"], json.dumps(answers), "Submitted", key_data["WorkerId"],
              key_data["AssignmentId"], key_data["ProjectId"]))
-        conn.commit()
-    print(v_code)
-    return {'vcode': v_code}
+        result = cursor.fetchone()
+    return {'vcode': result['v_code']}
 
 
 def json_formater(ajax_post, prefix=""):
@@ -347,15 +603,23 @@ def json_formater(ajax_post, prefix=""):
 
 
 def generate_vcode():
-    """Return an MD5 verification code derived from randomized numeric groups."""
+    """Return a SHA-256 verification code derived from randomized numeric groups."""
     rand = str(random.randint(1000, 9999)) + str(random.randint(1000, 9999)) + str(random.randint(1000, 9999))
-    return hashlib.md5(rand.encode()).hexdigest()
+    return hashlib.sha256(rand.encode()).hexdigest()
 
 
-@app.delete("/projects/{id}")
+@app.delete("/admin/projects/{id}")
 def del_project(id: int, background_tasks: BackgroundTasks):
-    """Delete project id's files and HIT/project rows; background_tasks is currently unused."""
-    with conn.cursor() as cursor:
+    """Delete project id's files and HIT/project rows unless it has answers; background_tasks is unused."""
+    with db_cursor() as cursor:
+        # check if the project has answers
+        cursor.execute("""SELECT count(id) as count FROM "Answers" where "ProjectId"=%s """, (id,))
+        result = cursor.fetchone()
+        print(result)
+        if result['count'] > 0:
+           ans = result['count']
+           print(f"Project {id} has {ans} answers, cannot delete it")
+           return {"message": f"Project {id} has {ans} answers, cannot delete it"}
         # delete answers
         #cursor.execute(""" DELETE FROM public."Answers" WHERE  ProjectId= %s""", (id,))
         #conn.commit()
@@ -392,33 +656,3 @@ def delete_file(filename):
         os.remove(f'./{filename}')
     except Exception as e:
         print(e)
-
-"""
-@app.post("/rec")
-async def store_recordings(assignment_id: str = Form(...) , file: UploadFile = File(...)):
-    v_code = generate_vcode()
-    print(f'store_recordings: {assignment_id}, {v_code}')
-    out_file_path_html=Path(BASE_DIR, f"static/rec/{assignment_id}.wav")
-    # store html file
-    async with aiofiles.open(out_file_path_html, 'wb') as out_file:
-        content = await file.read()  # async read
-        await out_file.write(content)  # async write
-
-    return {"vcode": v_code}
-
-
-@app.post("/recjson")
-async def store_recordings2(response: Response, info : Request):
-    req_info = await info.json()
-    print(req_info)
-
-
-@app.get("/rec_exist/{assignment_id}")
-def check_recording_exist(response: Response, assignment_id:str):
-    out_file_path_html = Path(BASE_DIR, f"static/rec/{assignment_id}.wav")
-    if os.path.isfile(out_file_path_html):
-        return {'exist': 1}
-    else:
-        return {'exist': 0}
-
-"""

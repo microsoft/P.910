@@ -1,0 +1,115 @@
+<!--
+/*---------------------------------------------------------------------------------------------
+*  Copyright (c) Microsoft Corporation. All rights reserved.
+*  Licensed under the MIT License. See License.txt in the project root for license information.
+*--------------------------------------------------------------------------------------------*/
+@author: Babak Naderi
+-->
+<head>
+	<link rel="stylesheet" href="<<BOOTSTRAP_CSS>>">
+	<script src="<<JQUERY_JS>>"></script>
+	<script src="<<BOOTSTRAP_JS>>"></script>
+	<meta content="text/html;charset=utf-8" http-equiv="Content-Type">
+	<meta content="utf-8">
+</head>
+
+<style type="text/css">
+body{font-family:Tahoma,"Times New Roman", Times, serif;}
+.table th, .table td {
+     border-top: none !important;
+}
+.center {
+    display: block;
+    margin-left: auto;
+    margin-right: auto;
+    width: 30%;
+}
+
+section {
+	margin-bottom:15px;
+	padding: 10px 10px;
+	font-family: Verdana, Geneva, sans-serif;
+	color:#333333;
+	font-size:0.9em;
+}
+fieldset { padding: 10px; background:#fbfbfb; border-radius:5px; margin-bottom:5px; }
+
+</style>
+
+
+<script type="text/javascript">
+$(function() {
+	try{
+    url= '${url}'   
+    assignment_id = get_rand_assignment_ID();
+    $("input[name=hitapp_assignmentId]").val(assignment_id);
+	new_url = url.f(assignment_id);
+	template ='<a href="{0}"  target="_blank">{0}</a>'
+	$('#url_location').html(template.f(new_url));
+
+	}catch(err){
+		console.error(err);
+		recordError(err.name,err.message);
+	}
+});
+
+function get_rand_assignment_ID(){
+	 r = Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
+	 console.log(r);
+	 return r;
+}
+
+
+String.prototype.format = String.prototype.f = function() {
+    var s = this,
+        i = arguments.length;
+    while (i--) {
+        s = s.replace(new RegExp('\\{' + i + '\\}', 'gm'), arguments[i]);
+    }
+    return s;
+};
+</script>
+<!-- Instructions -->
+<input type="hidden" id = "hitapp_assignmentId" name="hitapp_assignmentId" value="to_be_set" />
+<section class="container" id="Survey">
+	<div class="panel panel-primary">
+		<div class="panel-heading">
+			<h3 class="panel-title">
+				<a data-target="#instruction" data-toggle="collapse" >Instructions for video quality assessment</a>
+			</h3>
+		</div>
+		<div  class="panel-collapse collapse in" id="instruction">
+			<div class="panel-body">
+
+                
+                <b>Welcome!</b>
+            <p>You are about to participate in our video quality assessment experiments. 
+                This study consists of multiple sections, with the main task being to watch several videos and rate their quality. 
+                To ensure accurate results, you’ll need to complete the task in an appropriate environment and setup. 
+                We will guide you through the process to make sure all settings meet the expected requirements. 
+                Please follow the link below to take part in this HIT. Once completed, a verification code will be displayed. 
+                Please copy and paste this code into Prolific.</p>
+    
+
+        <p><b>Note: If you receive a message stating that the code does not exist in Prolific, please ignore it.</b></p>
+        
+        <p><b>HINT:</b> This HIT includes several sections. In the first HIT, you will need to complete all sections. For subsequent HITs, some sections may not appear, allowing for faster completion. The estimated time provided accounts for instances where all sections are visible.</p>
+
+        <p><b>Attention:</b></p>
+        <ul>
+            <li><b>Do not use a VPN or Remote Desktop</b> while working on this HIT. Violating these conditions will result in the rejection of your submission.</li>
+            <li>When you open the link, all video files will download onto your device, and some automatic measurements will be conducted. During this process, we will assess your internet speed along with other factors. You may receive a message indicating that your internet speed is insufficient or your device does not have a large enough screen. This can occur even if your network connection is generally stable—issues such as Wi-Fi interruptions or site traffic might be contributing factors. In such cases, the study will be halted to avoid wasting your time.</li>
+            <li>Do not open multiple pages of the study simultaneously,that could also lead to issues.</li>            
+        </ul>
+
+            <p><b>Recommendation:</b></p>
+            
+            <p>We recommend using an <b>external display with a resolution of 1080p or larger</b> to ensure the best experience.</p>
+
+
+
+			</div>
+		</div>
+
+	</div>
+</section>

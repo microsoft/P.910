@@ -8,11 +8,12 @@
 <html><head><title></title><meta http-equiv="Content-Type" content="text/html; charset=UTF-8"/>
 <script src="<<JQUERY_JS>>"></script>
 </head> <body>
-<script type="text/javascript">
+<script type="text/javascript" id="js_part1" nonce="csp_nonce_token">
 
 function getURLParam( name, defaultValue ) { 
-   var regexS = "[\?&]"+name+"=([^&#]*)"; 
-   var regex = new RegExp( regexS ); 
+   //name = name.toUpperCase();
+   var regexS = "[\\?&]"+name+"=([^&#]*)"; 
+   var regex = new RegExp( regexS, "i" ); 
    var tmpURL = window.location.href; 
    var results = regex.exec( tmpURL );  
    if( results == null ) { 
@@ -23,17 +24,28 @@ function getURLParam( name, defaultValue ) {
 }
 
 function setIds(){
-  assignmentID = getURLParam('assignmentId', "");
+  assignmentID = getURLParam('assignmentId', "not_set");
+  if (assignmentID == "not_set"){
+     assignmentID = getURLParam('SESSION_ID', "");
+  }
   document.getElementById('assignmentId').value = assignmentID;
-  workerId = getURLParam('user_id', "");
+  workerId = getURLParam('user_id', "not_set");
+  if (workerId == "not_set"){
+      workerId = getURLParam('PROLIFIC_PID', "");
+  }
+
   if(!workerId){	
+       
 	workerId = getLocalWorkerID();
 	
   }
   console.log(workerId);
   document.getElementById('workerId').value = workerId;  
-  document.getElementById('campaignId').value = getURLParam('campaign_id', "");;  
+  document.getElementById('campaignId').value = getURLParam('campaign_id', "");  
+  document.getElementById('studyId').value = getURLParam('study_id', "");
+  document.getElementById('device_id').value = getDeviceId();
   
+
   url = window.location.href;
   url = removeURLParameter(url,"campaign_id");
   url = removeURLParameter(url,"user_id");
@@ -50,6 +62,21 @@ function getLocalWorkerID(){
 		local_worker_id = readCookie(c_name);		
 	}
 	return local_worker_id;
+}
+
+/**
+ * Return a persistent, per-browser identifier, generated once and stored in localStorage
+ * (~1 year), then sent with each submission for analytics.
+ */
+function getDeviceId(){
+	d_name = "device_id";
+	device_id = readCookie(d_name);
+	if (!device_id){
+		let id = Date.now().toString(36) + Math.random().toString(36).substring(2) + Math.random().toString(36).substring(2);
+		createCookie(d_name, "dev_" + id, 1440*365);
+		device_id = readCookie(d_name);
+	}
+	return device_id;
 }
 
 
@@ -109,19 +136,25 @@ function createCookie(name, value, minutes) {
 }
 
 function isAssignmentEligible(){
-   // one worker can not do multiple task from a same hitID
-   hit_type_id = $("input[name=HITTypeId]").val();
-   hit_id = $("input[name=HITId]").val();
-   hit_ids =  readCookie(hit_type_id)
-   if (hit_ids && hit_ids.includes(hit_id)){
-        // heck if this assignment is done before
-        assignmentId = $("input[name=AssignmentId]").val();
-        assignmentId_by_this_worker =  readCookie(hit_type_id+"_assign");
-        if (assignmentId_by_this_worker && assignmentId_by_this_worker.includes(assignmentId))
-            return;
-        //then it is a assignment from a HIT which was done before.
-        hide_hit();
-   }
+    // one worker can not do multiple tasks from the same hitID.
+    // Server-side check (replaces the previous localStorage/cookie-based check):
+    // ask the server whether this worker already submitted an answer for this HIT.
+    hit_id = $("input[name=HITId]").val();
+    worker_id = $("input[name=WorkerId]").val();
+    project_id = $("input[name=ProjectId]").val();
+    $.ajax({
+        url: '../../projects/' + project_id + '/answer_exists',
+        type: 'get',
+        data: {hit_id: hit_id, worker_id: worker_id},
+        success: function(data){
+            if (data && data.answered){
+                hide_hit();
+            }
+        },
+        error: function(){
+            show_connection_error();
+        }
+    });
 }
 
 function hide_hit(){
@@ -130,25 +163,28 @@ function hide_hit(){
 	$("#hit_id_performed").show();
 }
 
+function show_connection_error(){
+	$("#inside_html").hide();
+	$("#submit_id").hide();
+	$("#connection_error").show();
+}
+
+function update_platform_specifics() {
+	platform = "{{cfg.platform}}";
+	if (platform == "PL") {
+		 // hide all elements with class not_show_in_pl
+		$(".not_show_in_pl").hide();
+	}else{
+		// show all elements with class not_show_in_pl
+		 $(".not_show_in_pl").show();
+	}
+}
+
 $(function() {
     setIds();
     isAssignmentEligible();
-    $('#hit-form').submit(function() {
-        hit_type_id = $("input[name=HITTypeId]").val();
-        hit_id = $("input[name=HITId]").val();
-        hit_ids =  readCookie(hit_type_id)
-        hit_ids = hit_ids+'$'+hit_id;
-
-        assignmentId = $("input[name=AssignmentId]").val();
-        assignmentId_by_this_worker =  readCookie(hit_type_id+"_assign");
-        assignmentId_by_this_worker = assignmentId_by_this_worker+'$'+assignmentId;
-
-
-        createCookie(hit_type_id,hit_ids,1440*60);
-        createCookie(hit_type_id+"_assign",assignmentId_by_this_worker,1440*60);
-        return true;
-    });
-
+    update_platform_specifics();
+    
     $('#hit-form').submit( function(e) {
         e.preventDefault();
         console.log("submit is clicked");
@@ -180,14 +216,16 @@ $(function() {
 
 
 </script>
-<form id="hit-form">
+<form id="hit-form" autocomplete="off">
 <input type="hidden" name="HITId" value="{{cfg.hit_id}}" /> 	 
 <input type="hidden" name="HITTypeId" value="{{cfg.hit_type_id}}" /> 
 <input type="hidden" id = "assignmentId" name="AssignmentId" value="to_be_set" />
 <input type="hidden" id = "workerId" name="WorkerId" value="to_be_set" />
+<input type="hidden" id = "studyId" name="studyId" value="to_be_set" />
 <input type="hidden" id = "url" name="url" value="to_be_set" />
 <input type="hidden" id = "campaignId" name="campaignId" value="to_be_set" />
 <input type="hidden" id = "ProjectId" name="ProjectId" value="{{cfg.project_id}}" />
+<input type="hidden" id = "device_id" name="device_id" value="to_be_set" />
 <input id="submission_time" name="submission_time" type="hidden" value="" />
 <input id="work_duration_sec" name="work_duration_sec" type="hidden" value="" />
 
@@ -205,6 +243,9 @@ inside html
 	<p>You have already answered an instance of this task. Thank you for participating.
         Please get back and use another Link/URL to take part in other surveys.</p>
 
+</section>
+<section class="container" id="connection_error" hidden>
+	<p>Connection error: we could not verify your task. Please try again by refreshing the page.</p>
 </section>
 </body>
 </html>

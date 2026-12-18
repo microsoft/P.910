@@ -8,7 +8,7 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-E
     \connect $APP_DB_NAME $APP_DB_USER
 
     CREATE TYPE "PLATFORM" AS ENUM (
-    'AMT'
+    'AMT', 'PL', 'CW','outside'
     );
 
     CREATE TYPE "STATUS" AS ENUM (
@@ -26,7 +26,8 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-E
         "ProjectId" integer,
         "HITId" character varying,
         "HITTypeId" character varying,
-        "SubmitTime" timestamp with time zone DEFAULT now()
+        "SubmitTime" timestamp with time zone DEFAULT now(),
+        dedup_exempt boolean NOT NULL DEFAULT false
 	);
 
 	CREATE SEQUENCE "Answers_id_seq"
@@ -95,6 +96,9 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-E
 
 	ALTER TABLE ONLY public."Answers"
     ADD CONSTRAINT "Answers_pkey" PRIMARY KEY (id);
+
+	CREATE UNIQUE INDEX "Answers_pwh_uniq_fwd"
+    ON public."Answers" ("ProjectId", "WorkerId", "HITId") WHERE dedup_exempt = false;
 
 	ALTER TABLE ONLY public."Hits"
     ADD CONSTRAINT "Hits_pkey" PRIMARY KEY (id);
