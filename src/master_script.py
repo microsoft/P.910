@@ -30,11 +30,9 @@ import math
 
 def create_analyzer_cfg(cfg, template_path, out_path, n_HITs):
     """
-    create cfg file to be used by analyzer script (DCR method)
-    :param cfg:
-    :param template_path:
-    :param out_path:
-    :return:
+    Render parser configuration from master cfg and template_path to out_path.
+
+    Use n_HITs as the default per-worker participation limit.
     """
     print("Start creating config file for result_parser")
     config = {}
@@ -79,12 +77,7 @@ def create_analyzer_cfg(cfg, template_path, out_path, n_HITs):
 
 
 def get_rand_id(chars=string.ascii_uppercase + string.digits, N=10):
-    """
-    Generate random id to be used in multiple places like cookies_name
-    :param chars:
-    :param N:
-    :return:
-    """
+    """Return a random N-character identifier drawn from chars."""
     return ''.join(random.choice(chars) for _ in range(N))
 
 
@@ -125,7 +118,7 @@ def probe_video_duration(video_path):
 
 
 def get_cached_video_duration(video_path, duration_cache, fallback_duration_seconds):
-    """Probe a video once and reuse its duration or configured fallback."""
+    """Return seconds for video_path, caching its duration or fallback_duration_seconds."""
     video_path = str(video_path).strip()
     if video_path not in duration_cache:
         try:
@@ -137,7 +130,7 @@ def get_cached_video_duration(video_path, duration_cache, fallback_duration_seco
 
 
 def preload_video_durations(video_paths, duration_cache, fallback_duration_seconds, probing_enabled=True):
-    """Read uncached video metadata concurrently after one connectivity check."""
+    """Populate duration_cache from video_paths, using the fallback if probing is off or fails."""
     pending_paths = list(dict.fromkeys(
         str(video_path).strip() for video_path in video_paths
         if pd.notna(video_path) and str(video_path).strip() and str(video_path).strip() not in duration_cache
@@ -184,7 +177,12 @@ def preload_video_durations(video_paths, duration_cache, fallback_duration_secon
 def get_training_duration_minutes(training_path, training_gold_path, trap_path, source_df, test_method,
                                   create_input_cfg, duration_cache, fallback_duration_seconds,
                                   probing_enabled=True):
-    """Estimate training time from every video watched and 30 seconds per question."""
+    """
+    Return training minutes from clip CSVs and method-specific packing settings.
+
+    Use source_df if trap_path is unavailable; share duration_cache and honor
+    probing_enabled and fallback_duration_seconds. Add 30 seconds per question.
+    """
     use_training_gold = training_gold_path if test_method in ['acr', 'avatar'] else None
     training_file = use_training_gold or training_path
     training_df = pd.read_csv(training_file)
@@ -223,7 +221,12 @@ def get_training_duration_minutes(training_path, training_gold_path, trap_path, 
 
 def get_rating_duration_minutes(publish_batch_path, test_method, duration_cache, fallback_duration_seconds,
                                 probing_enabled=True):
-    """Estimate a HIT from the slowest of up to five randomly sampled sessions."""
+    """
+    Return minutes for the slowest of up to five sampled publish-batch sessions.
+
+    Select video columns by test_method; share duration_cache and honor
+    probing_enabled and fallback_duration_seconds. Add 30 seconds per question.
+    """
     batch_df = pd.read_csv(publish_batch_path)
     if batch_df.empty:
         raise RuntimeError('could not estimate rating duration: the publish batch is empty')
@@ -287,7 +290,12 @@ def get_rating_duration_minutes(publish_batch_path, test_method, duration_cache,
 
 def estimate_task_duration_minutes(master_cfg, training_path, training_gold_path, trap_path, source_df,
                                    publish_batch_path, test_method):
-    """Calculate automatic duration estimates, using an average duration for unreadable videos."""
+    """
+    Return expected training/HIT minutes for test_method from input and batch CSVs.
+
+    master_cfg controls probing and fallback duration; source_df supplies traps
+    when trap_path is unavailable, and training_gold_path can replace training_path.
+    """
     hit_app_html_cfg = master_cfg['hit_app_html']
     fallback_duration_seconds = get_average_video_duration_seconds(hit_app_html_cfg)
     probing_enabled = is_video_duration_probing_enabled(hit_app_html_cfg)
@@ -316,13 +324,10 @@ def estimate_task_duration_minutes(master_cfg, training_path, training_gold_path
 async def create_hit_app_dcr(master_cfg, template_path, out_path, training_path, trap_path, general_cfg, n_HITs,
                              is_ccr):
     """
-    Create the hit_app (html file) corresponding to this project for dcr
-    :param master_cfg:
-    :param template_path:
-    :param out_path:
-    :param training_path:
-    :param general_cfg:
-    :return:
+    Render template_path to out_path for DCR, or CCR when is_ccr is True.
+
+    Combine master_cfg, general_cfg, and training/trap CSVs; n_HITs supplies
+    the default per-worker limit. Load traps from configured storage if needed.
     """
     print("Start creating custom hit_app (html)")
     create_input_cfg = master_cfg['create_input']
@@ -425,14 +430,10 @@ async def create_hit_app_dcr(master_cfg, template_path, out_path, training_path,
 
 async def create_hit_app_acr(master_cfg, template_path, out_path, training_path, trap_path, general_cfg, n_HITs):
     """
-    Create the ACR.html file corresponding to this project
-    :param master_cfg:
-    :param template_path:
-    :param out_path:
-    :param training_path:
-    :param trap_path:
-    :param general_cfg:
-    :return:
+    Render an ACR/avatar template to out_path from master_cfg and general_cfg.
+
+    Use training/trap CSVs or configured trap storage; n_HITs supplies the
+    default per-worker limit. Global CLI args may select gold-based training.
     """
     print("Start creating custom acr.html")
 
@@ -565,14 +566,10 @@ async def create_hit_app_acr(master_cfg, template_path, out_path, training_path,
 
 async def create_hit_app_acrhr(master_cfg, template_path, out_path, training_path, trap_path, general_cfg, n_HITs):
     """
-    Create the ACR-HR.html file corresponding to this project
-    :param master_cfg:
-    :param template_path:
-    :param out_path:
-    :param training_path:
-    :param trap_path:
-    :param general_cfg:
-    :return:
+    Render an ACR-HR template to out_path from master_cfg and general_cfg.
+
+    Use training/trap CSVs or configured trap storage; n_HITs supplies the
+    default per-worker limit.
     """
     print("Start creating custom acr-hr.html")
 
@@ -677,14 +674,10 @@ async def create_hit_app_acrhr(master_cfg, template_path, out_path, training_pat
 # checked
 async def prepare_csv_for_create_input(cfg, test_method, clips, gold, trapping, general, color_vision_res_path, rdps_path=None):
     """
-    Merge different input files into one dataframe
-    :param test_method
-    :param clips:
-    :param trainings:
-    :param gold:
-    :param trapping:
-    :param general:
-    :return:
+    Return one input dataframe from clip, gold, trap, and qualification CSV paths.
+
+    Fall back to cfg storage for missing clip CSVs; include optional rdps_path.
+    test_method is retained for callers but currently unused.
     """
     df_clips = pd.DataFrame()
     df_gold = pd.DataFrame()
@@ -743,12 +736,7 @@ async def prepare_csv_for_create_input(cfg, test_method, clips, gold, trapping, 
 
 # checked
 def prepare_basic_cfg(df):
-    """
-    Create basic config file to be inserted inside the HTML template. Basically adding variables to be filled in the
-    template.
-    :param df:
-    :return:
-    """
+    """Return an empty template-settings dict; df is reserved for future assets."""
     config = {}
     # nothing for now, if it will be decided to include dynamic images for CMPs then it can be added here
     return config
@@ -756,12 +744,7 @@ def prepare_basic_cfg(df):
 
 # checked
 def get_path(test_method):
-    """
-    check all the preequsites and see if all resources are available
-    :param test_method:
-    :param is_p831_fest:
-    :return:
-    """
+    """Return existing (HTML template, parser-config template) paths for test_method."""
     #   for acr
     acr_template_path = os.path.join(os.path.dirname(__file__), 'template/ACR_template.html')
     acr_cfg_template_path = os.path.join(os.path.dirname(__file__),
@@ -798,6 +781,7 @@ def get_path(test_method):
 
 
 def check_url_exist(url):
+    """Return None if HEAD reports a clip larger than 1000 bytes, otherwise url."""
     try:
         response = requests.head(url)
         if response.status_code == 200:
@@ -826,9 +810,7 @@ expected_columns_dcr_ccr = {
 
 
 def check_urls_in_files_exist(csv_file_path, columns):
-    """
-    Check if all URLs in the specified columns of a CSV file are accessible.
-    """
+    """Check unique URLs in the CSV columns concurrently and print invalid links."""
     df = pd.read_csv(csv_file_path)
     urls = []
     for column in columns:
@@ -859,7 +841,7 @@ def check_urls_in_files_exist(csv_file_path, columns):
 
 # checked
 async def main(cfg, test_method, args):
-
+    """Write batch CSV, task HTML, and parser config from cfg, test_method, and CLI args."""
     # check assets
     general_path = os.path.join(os.path.dirname(__file__), 'assets_master_script/general.csv')
     internal_general_path = os.path.join(os.path.dirname(__file__), 'assets_master_script/internal_general.csv')

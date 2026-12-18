@@ -28,6 +28,12 @@ crf_for_equal_quality = [17, 20, 27]
 
 
 def create_gld_ccr(type, input_mp4, out_dir, prefix=''):
+    """
+    Write an equal/better/worse CCR pair from input_mp4 into out_dir.
+
+    Return (PVS filename, reference filename, score, PVS kbps, reference kbps).
+    Match degraded-clip size to its good counterpart; prefix is currently unused.
+    """
     gold_pvs = f"{uuid.uuid4()}.mp4"
     gold_src = f"{uuid.uuid4()}.mp4"
     while os.path.exists(os.path.join(out_dir, gold_pvs)):
@@ -50,6 +56,7 @@ def create_gld_ccr(type, input_mp4, out_dir, prefix=''):
             run_ffmeg_encoder(input_mp4, pvs_path, crf=good_quality_crf, gop=default_gop)
             bad_raw = temp_files.mktemp(prefix="bad_raw_", suffix=".mp4")
             run_ffmeg_encoder(input_mp4, bad_raw, crf=crf_for_bad_quality, gop=default_gop)
+            # Match file sizes to avoid exposing the intended quality difference through size.
             _inflate_to_target_bitrate(bad_raw, src_path,
                                        os.path.getsize(pvs_path))
         else:
@@ -67,6 +74,7 @@ def create_gld_ccr(type, input_mp4, out_dir, prefix=''):
 
 
 def run_ffmeg_encoder(src, dst, *, crf, gop, fast=False):
+    """Encode src to H.264 dst with the given CRF/GOP; fast selects a faster preset."""
     ffmpeg_cmd = [
         "ffmpeg",
         "-i", str(src),
@@ -105,10 +113,9 @@ def _get_bitrate_kbps(path):
 
 def _inflate_to_target_bitrate(src, dst, target_size_bytes, *, gop=default_gop):
     """
-    Re-encode *src* so the output file size closely matches *target_size_bytes*.
+    Re-encode src to dst, targeting target_size_bytes with GOP length gop.
 
-    Combines a subtle noise injection (invisible but increases encoder complexity)
-    with target-bitrate mode to guarantee the output reaches the desired size.
+    Add noise to increase encoder complexity for temporally redundant content.
     """
     duration = _probe_duration(src)
     target_bitrate = int(target_size_bytes * 8 / duration)
@@ -134,18 +141,22 @@ def _inflate_to_target_bitrate(src, dst, target_size_bytes, *, gop=default_gop):
 
 class TempFileList:
     def __init__(self):
+        """Initialize the temporary-file cleanup registry."""
         self._filelist = []
 
     def mktemp(self, *, prefix='', suffix=''):
+        """Create and register a temporary file with prefix/suffix; return its path."""
         fd, fn = mkstemp(prefix=prefix, suffix=suffix)
         os.close(fd)
         self._filelist.append(fn)
         return fn
 
     def __enter__(self):
+        """Return this registry for use as a context manager."""
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
+        """Remove registered files on context exit without suppressing the body exception."""
         filelist = self._filelist
         if len(filelist) > 0:
             self._filelist = []
@@ -160,6 +171,7 @@ class TempFileList:
 
 
 def create_gld_acr(input_mp4, out_dir):
+    """Write good/bad clips in out_dir; return their filenames and bitrates in that order."""
     with TempFileList() as temp_files:
         good_raw_fn = temp_files.mktemp(prefix="good_raw_", suffix=".mp4")
         run_ffmeg_encoder(input_mp4, good_raw_fn, crf=good_quality_crf, gop=default_gop)
@@ -184,7 +196,7 @@ def create_gld_acr(input_mp4, out_dir):
 
 
 def _process_single_clip_ccr(input_mp4, out_directory):
-    """Worker: process one clip for CCR method. Returns list of result dicts."""
+    """Write three CCR pairs from input_mp4 in out_directory; return report-row dicts."""
     src_name = os.path.basename(input_mp4)
     results = []
     for gtype in gold_clips:
@@ -205,7 +217,7 @@ def _process_single_clip_ccr(input_mp4, out_directory):
 
 
 def _process_single_clip_acr(input_mp4, out_directory):
-    """Worker: process one clip for ACR method. Returns list of result dicts."""
+    """Write good/bad ACR clips from input_mp4 in out_directory; return report-row dicts."""
     src_name = os.path.basename(input_mp4)
     good_pvs, bad_pvs, good_bitrate, bad_bitrate = create_gld_acr(input_mp4, out_directory)
     return [
@@ -215,6 +227,11 @@ def _process_single_clip_acr(input_mp4, out_directory):
 
 
 def process_gold_clips(input_csv, test_method, out_directory, num_workers=1):
+    """
+    Generate ACR/CCR clips and a report in out_directory from input_csv.gold_src.
+
+    test_method selects acr or ccr; num_workers limits parallel clip generation.
+    """
     start_time = time.time()
     df = pd.read_csv(input_csv)
     results = []

@@ -11,9 +11,9 @@ import os
 
 def download_file(file_dict, common_config):
     """
-    Downloads a file and writes it to the specified places.
-    :param file_dict: (Dict) The configuration for the download.
-    :return write_to: (List) The list of paths the downloaded file is written to.
+    Download file_dict's URL to configured destinations; return the last written Path.
+
+    Resolve destinations relative to common_config['base_path'].
     """
     base_path = Path(common_config['base_path'])
     name, config = list(file_dict.items())[0]

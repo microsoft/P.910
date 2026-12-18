@@ -22,9 +22,9 @@ def decorate_substition(value):
 
 def convert_file(file_dict, common_config):
     """
-    Convert a file in config. 
-    :param file_dict: (Dict) The configuration for the conversion.
-    :return write_to: (Path) The path the converted file is written to.
+    Apply file_dict's template substitutions; return the written Path.
+
+    Resolve input/output locations relative to common_config['base_path'].
     """
     name, config = list(file_dict.items())[0]
     print(f"Converting {name}...")

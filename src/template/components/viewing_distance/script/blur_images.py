@@ -12,6 +12,7 @@ from os import path
 
 
 def blur_img(source, output, r):
+    """Write source image to output with a box blur of radius r pixels."""
     source_img = Image.open(source)
     out_img = source_img.filter(ImageFilter.BoxBlur(r))
     out_img.save(output)
