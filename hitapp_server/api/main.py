@@ -299,7 +299,6 @@ async def create_hits(project_id, project_name, html_template, input_csv, platfo
 
     async with aiofiles.open(f'{BASE_DIR}/res/frame_template.html', 'r', encoding="utf8") as file:
         form_row = await file.read()
-        file.seek(0)
     form_template = Template(form_row)
 
     print('Start by create_hits...')
