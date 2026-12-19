@@ -1,0 +1,51 @@
+#!/bin/bash
+# ---------------------------------------------------------------------------------------------
+#  Copyright (c) Microsoft Corporation. All rights reserved.
+#  Licensed under the MIT License. See License.txt in the project root for license information.
+# ---------------------------------------------------------------------------------------------
+
+# Change to script directory
+cd "$(dirname "$0")"
+
+# Load environment variables with proper parsing
+set -a
+source <(grep -v '^#' .env | sed -e 's/[[:space:]]*$//' -e '/^$/d')
+set +a
+
+BACKUP_DIR="./db-backups"
+TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+BACKUP_FILE="$BACKUP_DIR/backup_$TIMESTAMP.sql"
+
+# Create backup directory if it doesn't exist
+mkdir -p "$BACKUP_DIR"
+
+# Verify environment variables are loaded
+if [ -z "$APP_DB_USER" ] || [ -z "$APP_DB_NAME" ]; then
+    echo "Error: Environment variables not loaded correctly"
+    echo "APP_DB_USER: $APP_DB_USER"
+    echo "APP_DB_NAME: $APP_DB_NAME"
+    exit 1
+fi
+
+# Create backup
+echo "Creating database backup..."
+echo "Database: $APP_DB_NAME"
+echo "User: $APP_DB_USER"
+
+docker exec dbx pg_dump -U "$APP_DB_USER" "$APP_DB_NAME" > "$BACKUP_FILE"
+
+if [ $? -ne 0 ]; then
+    echo "Error: Backup failed"
+    rm -f "$BACKUP_FILE"
+    exit 1
+fi
+
+# Compress backup
+echo "Compressing backup..."
+gzip "$BACKUP_FILE"
+
+# Delete backups older than 30 days
+echo "Cleaning old backups..."
+find "$BACKUP_DIR" -name "backup_*.sql.gz" -mtime +30 -delete
+
+echo "Backup complete: ${BACKUP_FILE}.gz"

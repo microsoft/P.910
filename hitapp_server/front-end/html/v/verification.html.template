@@ -66,7 +66,7 @@ $(function() {
 			 <p class ="cs">Thanks for participating in this session! Below you can find your verification code. Please copy the code, go back to the crowdsourcing platform and follow the procedure there.</p>
 
 			 <div class="row" id ="vcode_box">
-				<div class="col-sm-4"><b>Verification code:</b></div>
+				<div class="col-sm-4"><b>Verification/Completion code:</b></div>
 				<div class="col-sm-6"><input type="text" class="form-control" id ="vcode" value ="yyyyyyyyy" readonly></div>
 				<div class="col-sm-2"><button type="button" class="btn btn-primary" onclick="copy_code()" >Copy</button></div>
 			 </div>

@@ -55,6 +55,15 @@ String.prototype.format = String.prototype.f = function() {
     return s;
 };
 
+function escapeHtml(unsafe){
+	return String(unsafe)
+		.replace(/&/g, "&amp;")
+		.replace(/</g, "&lt;")
+		.replace(/>/g, "&gt;")
+		.replace(/"/g, "&quot;")
+		.replace(/'/g, "&#39;");
+}
+
 function getURLParam( name, defaultValue ) {
    var regexS = "[\?&]"+name+"=([^&#]*)";
    var regex = new RegExp( regexS );
@@ -69,7 +78,7 @@ function getURLParam( name, defaultValue ) {
 
 var failed_case = '';
 function load_projects(){
-	$.get(BASE_URL+"/api/projects?skip="+skip+"&limit="+limit, function(data, status){
+	$.get(BASE_URL+"/api/admin/projects?skip="+skip+"&limit="+limit, function(data, status){
 		console.log(data);
 		if (data){
 			$('#load_more').show();
@@ -103,12 +112,12 @@ Date.prototype.isToday = function () {
 };
 
 function delete_project(id){
-	const response = confirm("Are you sure you want to delete the project " + id + "?");
+	const response = confirm("Are you sure you want to delete the project " + id + "? Do not delete projects with submitted answers.");
 	if (response == false) {
 		return;
 	} else {
 		$.ajax({
-			url: BASE_URL+"/api/projects/"+id,
+			url: BASE_URL+"/api/admin/projects/"+id,
 			type: 'DELETE',
 			success: function(result) {
 				alert('Project '+id+' deleted');
@@ -135,7 +144,7 @@ function show_project(projects){
 			d = d.toLocaleString();
 		}
 
-  		html = template.f(prj['name'], d , assignment, prj['id']);
+  		html = template.f(escapeHtml(prj['name']), d , assignment, prj['id']);
   		$('#project-list').append(html);
 	}
 
@@ -149,7 +158,11 @@ $(function() {
 </script>
 
 <body>
-
+<div class="container">
+	<div class="alert alert-warning" role="alert" style="margin-top:20px;">
+      <strong>Note:</strong> You are responsible to backup your study results when it is finished. Do not count on this webpage/server for long-term data backup/storage.
+	</div>
+</div>
 <section class="container">
 		<button type="button" class="btn btn-dark"  onclick="location.href='index.html'">List of projects</button>
 		<button type="button" class="btn btn-dark"  onclick="location.href='create_project.html'" >New project</button>

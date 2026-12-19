@@ -8,6 +8,6 @@ pandas
 
 #utils
 python-dotenv
-pathlib
+beautifulsoup4
 # db
 psycopg2

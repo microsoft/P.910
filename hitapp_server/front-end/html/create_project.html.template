@@ -56,12 +56,9 @@ body{font-family:Tahoma,"Times New Roman", Times, serif;}
 
 
 
-<form id="hit-form" method = "post" action= "./api/projects" enctype="multipart/form-data">
+<form id="hit-form" method = "post" action= "./api/admin/projects" enctype="multipart/form-data">
 
-<!---
-<form id="hit-form" method = "post" action= "http://localhost:8000/projects" enctype="multipart/form-data">
-inside html
--->
+
 
     <section class="container">
 
@@ -92,9 +89,9 @@ inside html
 				  <div class="form-group">
 					  <label for="platform">Crowdsourcing platform</label>
 					  <select class="form-control" id="platform" name="platform" required="">
-							<option value="">Please select</option>
-							<option value="AMT" selected>Amazon Mechanical Turk</option>
-							<option value="CW">Clickworker</option>
+							<option value="AMT">Amazon Mechanical Turk</option>
+							<option value="PL" selected>Prolific</option>
+							<option value="CW">Clickworker</option>						
 							<option value="outside">Open call</option>
 
 					  </select>
@@ -118,6 +115,33 @@ inside html
                   </div>
 			  </fieldset>
 
+			  <fieldset class="qualificationFieldset">
+				  <a class="btn btn-link" style="padding-left:0" data-toggle="collapse" href="#advanced_options">Advanced options (optional)</a>
+				  <div id="advanced_options" class="collapse">
+
+					  <div style="margin-top:10px">
+						  <label>Screened-out code</label>
+						  <p class="left_space"><small>
+							  Create your study on Prolific <b>in parallel</b> to obtain the Screened-out code and insert it here.
+							  This code cannot be changed - Prolific assigns a random one per study - so save the Prolific study
+							  as a <b>draft</b> first, then continue here.<br>
+							  If your test template supports it, this code is shown to workers who fail the qualification/setup
+							  section; they are then excluded from the rest of the study and paid for their effort up to that point.
+						  </small></p>
+						  <div id="screenout_pairs"></div>
+						  <button type="button" class="btn btn-default" onclick="add_screenout_row()">Add Screened-out code</button>
+					  </div>
+
+					  <div style="margin-top:20px">
+						  <label>Additional columns (applied to every HIT)</label>
+						  <div id="kv_pairs"></div>
+						  <button type="button" class="btn btn-default" onclick="add_kv_row()">Add column</button>
+						  <small class="left_space">These key/value pairs are added to every HIT like extra CSV columns, and override any CSV column with the same name.</small>
+					  </div>
+
+				  </div>
+			  </fieldset>
+
 
 
 
@@ -132,6 +156,42 @@ inside html
 
 </form>
 
+
+<script>
+/**
+ * Append an empty key/value input row to the "Additional columns" section.
+ * @param {string} key - optional initial key.
+ * @param {string} value - optional initial value.
+ */
+function add_kv_row(key, value){
+	var wrap = document.createElement('div');
+	wrap.className = 'form-group';
+	wrap.style.marginTop = '5px';
+	wrap.innerHTML =
+		'<input type="text" class="form-control" name="kv_key" placeholder="key" style="display:inline-block;width:30%;margin-right:5px">' +
+		'<input type="text" class="form-control" name="kv_value" placeholder="value" style="display:inline-block;width:40%;margin-right:5px">' +
+		'<button type="button" class="btn btn-danger btn-xs" onclick="this.parentNode.remove()">Remove</button>';
+	wrap.querySelector('input[name=kv_key]').value = key || '';
+	wrap.querySelector('input[name=kv_value]').value = value || '';
+	document.getElementById('kv_pairs').appendChild(wrap);
+}
+
+/**
+ * Append a single "Screened-out code" row (key fixed to "screenout_code"). Only one allowed.
+ */
+function add_screenout_row(){
+	var target = document.getElementById('screenout_pairs');
+	if (target.querySelector('input[name=kv_key]')) { return; }
+	var wrap = document.createElement('div');
+	wrap.className = 'form-group';
+	wrap.style.marginTop = '5px';
+	wrap.innerHTML =
+		'<input type="text" class="form-control" name="kv_key" value="screenout_code" readonly style="display:inline-block;width:30%;margin-right:5px;background:#eee">' +
+		'<input type="text" class="form-control" name="kv_value" placeholder="screened-out code from Prolific" style="display:inline-block;width:40%;margin-right:5px">' +
+		'<button type="button" class="btn btn-danger btn-xs" onclick="this.parentNode.remove()">Remove</button>';
+	target.appendChild(wrap);
+}
+</script>
 
 </body>
 </html>

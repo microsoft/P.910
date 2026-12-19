@@ -1,107 +1,205 @@
 # HITApp Server
 
-This application provides back-end for external crowdsourcing job. 
-A typical Amazon Mechanical Turk (AMT) task can be deployed in this server; participants answers will be stored
-in the dataset, and can be downloaded. 
-You can deploy the server on a Linux Virtual Machine. 
+This application provides the back-end for external crowdsourcing jobs. You create a project from a HIT template and a CSV
+file; the server publishes one page per HIT, stores the participants' answers in a database, and lets you download them.
+The HIT links can be posted on Amazon Mechanical Turk (AMT), Prolific, Clickworker or any other platform.
 
+The server runs on one Linux virtual machine (VM) with Docker Compose.
 
-## Get started 
+## How it works
 
-The following steps should be performed to prepare the system locally. Similarly it can be deployed on a VM.
+| Container | What it does |
+|---|---|
+| `frontend` | nginx. Serves HTTPS on port 443 and redirects port 80 to it. The admin pages need a password (`front-end/.htpasswd`); the HIT pages, the verification page (`/v/`) and the answer API are public. |
+| `api` | The FastAPI application in `api/`. Creates HITs, stores answers and writes the answer CSV files. |
+| `dbx` | PostgreSQL 14. Created by `db/sql/init-db.sh` on first start. |
 
+Data on the VM, inside the `hitapp_server` folder:
 
-1. Install `docker` and `docker-compose`, if they are not already installed. Follow the platform specific installation instructions 
-(e.g. For Ubuntu [docker engine](https://docs.docker.com/engine/install/ubuntu/), [docker-compose](https://docs.docker.com/compose/install/)).
+| Folder | Content |
+|---|---|
+| `postgres-data/` | The database files. |
+| `static/` | Uploaded project templates and CSV files (`projects/`), one page per HIT (`hits/`) and generated files to download (`downloads/`). These are not in the database. |
+| `db-backups/` | Database backups made by `backup_database.sh`. |
+| `nginx-logs/` | nginx access and error logs. |
 
-1. The server is published as a part of P.910 Toolkit. Clone or download the repository from Github: https://github.com/microsoft/P.910, e.g.
+## Requirements
 
-    ```bash
-        git clone https://github.com/microsoft/P.910
-        cd P.910/hitapp_server
-    ```
+* A Linux VM with a DNS name. The steps below use Ubuntu 24.04 or later.
+* Ports 80 and 443 open to the internet.
+* A TLS certificate for the DNS name. The admin pages use HTTP Basic authentication, so they must only be served over HTTPS.
+* [Docker Engine](https://docs.docker.com/engine/install/ubuntu/) with the [Compose plugin](https://docs.docker.com/compose/install/).
 
-1. Run the following commands to configure the repo:
-   ```bash
-       cd configure
-       pip install pyyaml
-       python configure.py --config configs/online.yaml
-    ```
+## Set up a new server
 
-2. Copy `.env.template` to a new file, name it `.env` put it in the root directory of this project. 
-Then change the passwords inside your `.env` file:  
+Run these steps on the VM.
 
-    ```INI
-    POSTGRES_PASSWORD=[Your_password]
-    APP_DB_PASS=[Your_password]
-    ```
-1. Change the username/password for accessing to the front end by editing the `front-end/.htpasswd`. 
-    You can use _openssl_ to create a new encoded password:
-    ```bash    
-    openssl passwd -apr1 PASSWORD
-    ```
-    Then edit the `front-end/.htpasswd` file, change "admin" with your username, and "YOUR_NEW_ENCODED_PASSWORD" with what you got from _openssl_ command above:
-    ```INI    
-    admin:YOUR_NEW_ENCODED_PASSWORD
-    ```
+1. Clone the repository:
 
-2. Run the docker-compose
+	```bash
+	git clone https://github.com/microsoft/P.910
+	cd P.910/hitapp_server
+	```
 
-    ```bash    
-    docker-compose up --build -d
-    ```
-    Note, you may need to use `sudo`:
-    ```bash    
-    sudo docker-compose up --build -d
-    ```   
+2. Copy `.env.template` to `.env`, change both passwords in it, and make it readable only by you:
 
-3. Checkout the system on [localhost](http://localhost).
-    Use "admin" as username and "hitapp" as password to access the platform if you did not change the username and password 
-    in the previous step. 
+	```bash
+	cp .env.template .env
+	nano .env    # set POSTGRES_PASSWORD and APP_DB_PASS
+	chmod 600 .env
+	```
 
+3. Download jQuery and Bootstrap, and write the HTML pages from their templates:
 
-## Stop the system
+	```bash
+	bash download_assets.sh
+	cd configure
+	bash setup_ubuntu.sh
+	cd ..
+	```
 
-1. In case you want to stop the services use:
+	`setup_ubuntu.sh` installs `yq` and `jq`, then fills in the `*.template` files with the paths in
+	`configure/configs/online.yaml`. Ubuntu releases before 24.04 have no `yq` package; there, run
+	`sudo apt-get install -y python3-yaml python3-requests` and `python3 configure.py -c configs/online.yaml` in `configure/`
+	instead. See [configure/README.md](configure/README.md) for other systems.
 
-    ```bash    
-    docker-compose down
-    ```
-    or  following command when the data-storage should be cleaned
-    
-    ```bash    
-    docker-compose down --volumes
-    ```
-    
-    
-## Deploying on cloud server
+4. Create the admin login. `openssl` asks for the password:
 
+	```bash
+	printf 'admin:%s\n' "$(openssl passwd -apr1)" > front-end/.htpasswd
+	```
 
-1. Create a Linux Virtual Machine (VM)
-    
-    1. Add a DNS name, so you have a URL for your VM
-    1. Make sure that port 80 is open
-    
-1. Connect to the VM through SSH
+	Create this file before the first start. If it does not exist, Docker creates a folder with its name and every admin page fails.
 
-1. Follow the rest of procedure given in the "Get started" section 
+5. Put the TLS certificate on the VM as `/etc/cert/hitapp.pem`: one PEM file with the certificate chain and its private key.
+	The `frontend` container mounts `/etc/cert` read-only. To use another file name, change `ssl_certificate` and
+	`ssl_certificate_key` in `front-end/nginx.conf`.
 
-## TLS certificate
-It is recommended to use a TLS certificate to make the connection secure, as only Basic Authentication is used to access to admin part.
-To do so, prepare your TLS certificate (self-signed or signed by a public authority) and use `docker-compose-sec.yml` and `front-end/nginx.conf.sec` instead of `docker-compose.yml` and `front-end/nginx.conf`, respectively.
+	For a quick test without a real certificate, you can create a self-signed one:
 
-## Offline Use
-If you want to use it with a local machine that does not have internet access, you can use the offline configuration. Follow the instructions in `configure/README.md` to configure the repo for offline use.
+	```bash
+	sudo mkdir -p /etc/cert
+	openssl req -x509 -nodes -newkey rsa:2048 -days 30 -subj "/CN=localhost" -keyout key.pem -out cert.pem
+	cat cert.pem key.pem | sudo tee /etc/cert/hitapp.pem > /dev/null
+	rm cert.pem key.pem
+	```
 
+6. Create the data folders and start the server:
+
+	```bash
+	mkdir -p postgres-data db-backups
+	sudo docker compose up -d --build
+	```
+
+7. Open `https://<your DNS name>/index.html` and log in with the user and password from step 4.
+	Always open the admin pages with the DNS name, not the IP address or `localhost`: the server takes its host name from the
+	first admin page you open after each start, and writes it into the HIT URLs of new projects.
+
+## Settings for your installation
+
+No host name is written in the code. These are the values tied to an installation:
+
+| Setting | Where | What to do |
+|---|---|---|
+| Database passwords | `.env`: `POSTGRES_PASSWORD`, `APP_DB_PASS` | Required. Set your own (step 2). |
+| Admin user and password | `front-end/.htpasswd` | Required. Create it (step 4). |
+| TLS certificate | Host folder `/etc/cert` (mounted in `docker-compose.yml`) and file name `hitapp.pem` (`ssl_certificate` and `ssl_certificate_key` in `front-end/nginx.conf`) | Required. Put the certificate at `/etc/cert/hitapp.pem`, or change the folder in `docker-compose.yml` and the file name in `front-end/nginx.conf` (step 5). |
+| Host name in HIT URLs and download links | Not configured. `set_base_url` in `api/main.py` takes it from the first admin page opened after each start. | Open the admin pages with your DNS name (step 7). |
+| Ports | `ports` of `frontend` in `docker-compose.yml`: 80 and 443 | Optional. |
+| Largest upload | `client_max_body_size 20M` in `front-end/nginx.conf` | Optional. Raise it for larger templates or CSV files. |
+| Backup retention | `-mtime +30` in `backup_database.sh` (30 days) | Optional. |
+| jQuery and Bootstrap | Versions and URLs in `download_assets.sh` and, for the AMT page, `configure/configs/online.yaml` | Optional. |
+
+## Backups
+
+The database and the `static/` folder are both needed to restore a server.
+
+1. `backup_database.sh` writes a compressed `pg_dump` of the application database to `db-backups/backup_<date>_<time>.sql.gz`
+	and deletes backups older than 30 days. It calls `docker`, so run it as root. Add this line to root's crontab
+	(`sudo crontab -e`) to run it every night:
+
+	```bash
+	0 2 * * * cd /path/to/hitapp_server && ./backup_database.sh
+	```
+
+2. Archive the `static/` folder as well, for example:
+
+	```bash
+	tar -czf static_$(date +%Y%m%d_%H%M%S).tar.gz static front-end/static
+	```
+
+Copy both files to storage outside the VM. They contain the participants' answers and worker IDs.
+
+## Move to a new VM
+
+1. Set up the new server as described in [Set up a new server](#set-up-a-new-server).
+2. Copy a database backup and a `static/` archive to its `hitapp_server` folder.
+3. Restore the database:
+
+	```bash
+	sudo ./restore_database.sh backup_<date>_<time>.sql.gz
+	```
+
+	The script stops the `api` container, replaces the application database with the backup, applies every script in
+	`db/sql/migrations` and starts `api` again. It asks for confirmation first.
+
+4. Restore the files:
+
+	```bash
+	tar -xzf static_<date>_<time>.tar.gz
+	```
+
+If the new VM has another DNS name, projects created on the old server keep the old name in their HIT URLs (the links posted
+on the crowdsourcing platform) and in the HIT list links on their project page. The HIT pages themselves use relative links,
+and the answer download link gets the new name when you export the answers again.
+
+## Upgrade a server that runs an older version
+
+This version keeps the database in `postgres-data/` instead of a Docker volume and adds database migrations, so move the data
+with a backup:
+
+1. Update the code with `git pull`, then back up the database with `sudo ./backup_database.sh` while the old server is still
+	running. Copy the backup and the `static/` folder somewhere safe.
+	`git pull` stops if you changed files that this version removes (`front-end/.htpasswd`, `docker-compose-sec.yml`,
+	`front-end/nginx.conf.sec`). Move them aside, pull again, and move `front-end/.htpasswd` back; it is no longer part of
+	the repository.
+2. Stop the server with `sudo docker compose down`.
+3. Remove the old database volume, so the database is created again in `postgres-data/`. Do this only when the backup from
+	step 1 is safe. The volume is named after the folder, normally `hitapp_server_dev_data2` (`sudo docker volume ls` lists it):
+
+	```bash
+	sudo docker volume rm hitapp_server_dev_data2
+	```
+
+4. Follow steps 3 to 6 of [Set up a new server](#set-up-a-new-server). Keep your `.env`.
+5. Restore the backup with `sudo ./restore_database.sh`, as in [Move to a new VM](#move-to-a-new-vm).
+
+Changes that affect existing installations:
+
+* HTTPS is required. `docker-compose.yml` and `front-end/nginx.conf` replace `docker-compose-sec.yml` and `front-end/nginx.conf.sec`.
+* No default admin password is shipped any more. Create `front-end/.htpasswd` as in step 4.
+* Admin requests go to `/api/admin/...` and need the admin login; HIT pages, answers and the verification page stay public.
+* The offline configuration (`docker-compose-offline.yml`, `configure/configs/offline.yaml`) was removed.
+
+## Stop the server
+
+```bash
+sudo docker compose down
+```
+
+The data stays in `postgres-data/` and `static/`. Delete those folders to remove it.
 
 ## Troubleshooting
 
-If you get the following error during the setup:
+* **`Role "docker" does not exist`**: `init-db.sh` runs only when `postgres-data/` is empty. Run it in the `dbx` container:
 
-> Role "docker" does not exist.
+	```bash
+	sudo docker exec -it dbx bash /docker-entrypoint-initdb.d/init-db.sh
+	```
 
-Go to your `dbx` docker image's terminal, and run the following command:
-
-```bash
-bash /docker-entrypoint-initdb.d/init-db.sh
-```
+* **Every answer submission fails after an upgrade**: the migrations in `db/sql/migrations` were not applied. Each file explains how
+	to run it; `restore_database.sh` applies all of them.
+* **The `frontend` container keeps restarting**: check that `/etc/cert/hitapp.pem` exists and that `front-end/.htpasswd` is a file,
+	then read `nginx-logs/error.log`.
+* **`invalid command \restrict` during a restore**: backups made by PostgreSQL 14.19 or later need a `psql` of the same version.
+	Update the database image with `sudo docker compose pull dbx` and start it again.

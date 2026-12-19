@@ -1,36 +1,41 @@
 # Configuration
 
-## Overview
-This lets you configure the repo for offline use or revert it back to online. 
+The HTML pages of the server are kept as `*.template` files with placeholders such as `<<JQUERY_JS>>`. The configure step
+writes the final `.html` files next to them and replaces each placeholder with the value in `configs/online.yaml`. The values
+point to the local copies of jQuery and Bootstrap that `../download_assets.sh` downloads, so the pages load no script from
+another site.
 
-## Pip Install
+Run it once after cloning, and again after changing a template or `configs/online.yaml`. The generated `.html` files are not
+part of the repository.
 
-Install the following libraries using pip:
+## Ubuntu
+
+This is the step used in [Set up a new server](../README.md#set-up-a-new-server):
+
 ```bash
-pip install pyyaml
+bash setup_ubuntu.sh
 ```
 
-## Offline configuration
+It runs `install_dependencies.sh` (installs `yq` and `jq` with `apt-get`), then `./configure.sh -c configs/online.yaml`.
+The `yq` package exists from Ubuntu 24.04 on; on older releases use the Python version below.
 
-1. Run the following command: `python configure.py --config configs/offline.yaml`
-2. Copy the any additional files you need to the static folder.
+## Other systems
 
-## Online configuration
-1. Run the following command: `python configure.py --config configs/online.yaml`
+Use the Python version. `configure.sh` needs the Python-based `yq` (the `yq` package of Ubuntu and Debian) and GNU `sed`,
+so it does not work on macOS or with other `yq` implementations.
 
-## Offline Docker Setup
-1. If you are want to use it offline, save the images you built in the previous step with the following command:
-    ```bash    
-    docker save -o hitapp_server-api.tar hitapp_server-api:latest
-    docker save -o hitapp_server-frontend.tar hitapp_server-frontend:latest
-    docker save -o postgres.tar postgres:14-alpine
-    ```
-1. Then copy the entire repo and the docker images to the offline machine.
+```bash
+pip install pyyaml requests
+python configure.py -c configs/online.yaml
+```
 
-1. On the offline machine run the following commands (use the docker-compose-offline.yml file):
-    ```bash
-    docker load -i hitapp_server-api.tar
-    docker load -i hitapp_server-frontend.tar
-    docker load -i postgres.tar
-    docker-compose up -d
-    ```
+## Configuration file
+
+Each entry under `convert` describes one file:
+
+| Key | Meaning |
+|---|---|
+| `location` | Template file, relative to `common.base_path` (the `hitapp_server` folder). |
+| `write_to` | Optional output file. Without it, a file ending in `.template` is written without that ending. |
+| `is_template` | `true` when `location` is a `.template` file. |
+| `substitutions` | Placeholder names and their values. `JQUERY_JS: ../assets/jquery.min.js` replaces `<<JQUERY_JS>>`. |
