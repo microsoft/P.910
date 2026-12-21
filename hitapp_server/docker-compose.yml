@@ -39,6 +39,7 @@ services:
     volumes:
       - ./front-end/html/:/usr/share/nginx/html
       - ./front-end/.htpasswd:/var/www/.htpasswd:ro
+      - ./front-end/hit-csp-${HIT_CSP:-relaxed}.conf:/etc/nginx/hit-csp.conf:ro
       - /etc/cert:/etc/cert:ro
       - ./front-end/static/:/usr/share/nginx/html/static
       - ./nginx-logs:/var/log/nginx/

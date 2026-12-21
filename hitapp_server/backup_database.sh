@@ -40,9 +40,12 @@ if [ $? -ne 0 ]; then
     exit 1
 fi
 
-# Compress backup
+# Compress backup; on failure keep the uncompressed dump and do not delete older backups
 echo "Compressing backup..."
-gzip "$BACKUP_FILE"
+if ! gzip "$BACKUP_FILE"; then
+    echo "Error: Compression failed. The uncompressed backup is kept: $BACKUP_FILE"
+    exit 1
+fi
 
 # Delete backups older than 30 days
 echo "Cleaning old backups..."

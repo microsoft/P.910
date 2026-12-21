@@ -6,12 +6,14 @@
 @author: Babak Naderi
 """
 
-from fastapi import FastAPI,  Response, Request,  status, BackgroundTasks, Header
+from fastapi import FastAPI,  Response, Request,  status, BackgroundTasks, Header, HTTPException
+from fastapi.concurrency import run_in_threadpool
 from fastapi import Form
 from fastapi.staticfiles import StaticFiles
 from psycopg2.extras import RealDictCursor
 from psycopg2.pool import ThreadedConnectionPool
 import time,random
+import threading
 import hashlib
 import uuid
 import aiofiles
@@ -28,7 +30,7 @@ from datetime import datetime
 import pandas as pd
 from fastapi import File, UploadFile
 from bs4 import BeautifulSoup
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from typing import List
 
 app = FastAPI()
@@ -39,6 +41,10 @@ app.mount("/static", StaticFiles(directory=Path(BASE_DIR, "static")), name="stat
 
 BASE_URL = None
 
+DB_POOL_MAX_CONNECTIONS = 10
+# How long a request waits for a free database connection before it gets HTTP 503.
+DB_POOL_WAIT_SECONDS = 10
+
 while True:
     try:
         print("***************try to connect************")
@@ -48,7 +54,7 @@ while True:
         print("Current Time =", current_time)
 
 
-        db_pool = ThreadedConnectionPool(minconn=1, maxconn=10, host=os.environ['POSTGRES_SERVER'],
+        db_pool = ThreadedConnectionPool(minconn=1, maxconn=DB_POOL_MAX_CONNECTIONS, host=os.environ['POSTGRES_SERVER'],
                                 port=os.environ['POSTGRES_PORT'],
                                 dbname=os.environ['APP_DB_NAME'],
                                 user=os.environ['APP_DB_USER'],
@@ -63,33 +69,87 @@ while True:
         time.sleep(2)
 
 
+# ThreadedConnectionPool.getconn() fails at once when all connections are in use; this semaphore makes
+# callers wait for a free connection instead.
+_db_slots = threading.BoundedSemaphore(DB_POOL_MAX_CONNECTIONS)
+
+
+def acquire_db_slot():
+    """
+    Wait until one of the DB_POOL_MAX_CONNECTIONS database connections is free and reserve it.
+
+    :raises HTTPException: 503 when no connection becomes free within DB_POOL_WAIT_SECONDS.
+    """
+    if not _db_slots.acquire(timeout=DB_POOL_WAIT_SECONDS):
+        raise HTTPException(status_code=503, detail="The server is busy. Please try again.")
+
+
 @contextmanager
-def db_cursor():
+def db_cursor(slot_acquired=False):
     """
     Check out a database connection from the pool and provide a cursor.
 
+    Waits for a free connection (see acquire_db_slot) instead of failing when all are in use.
     Guards against a connection being returned to the pool in an aborted or
     idle-in-transaction state: on success the transaction is committed, on any error it is
     rolled back, and the connection is always returned to the pool.
 
+    :param slot_acquired: True when the caller already reserved a connection with acquire_db_slot().
     :return: A psycopg2 cursor for use within the context.
     """
-    connection = db_pool.getconn()
+    if not slot_acquired:
+        acquire_db_slot()
     try:
-        cursor = connection.cursor()
+        connection = db_pool.getconn()
         try:
-            yield cursor
-            connection.commit()
-        except Exception:
-            connection.rollback()
-            raise
+            cursor = connection.cursor()
+            try:
+                yield cursor
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+            finally:
+                cursor.close()
         finally:
-            cursor.close()
+            db_pool.putconn(connection)
     finally:
-        db_pool.putconn(connection)
+        _db_slots.release()
+
+
+@asynccontextmanager
+async def async_db_cursor():
+    """
+    Async version of db_cursor for coroutines: waits for a free connection in a worker thread,
+    so the event loop keeps serving other requests meanwhile.
+
+    :return: A psycopg2 cursor for use within the context.
+    """
+    await run_in_threadpool(acquire_db_slot)
+    with db_cursor(slot_acquired=True) as cursor:
+        yield cursor
 
 
 CSRF_PROTECTED_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_DEFAULT_PORTS = {'http': 80, 'https': 443}
+
+
+def normalized_origin(url):
+    """
+    Return the origin of url as (scheme, hostname, port), with the scheme's default port filled in.
+
+    :param url: An absolute http(s) URL, for example an Origin or Referer header value.
+    :return: The origin tuple, or None if url is not an absolute http(s) URL with a valid port.
+    """
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    if scheme not in _DEFAULT_PORTS or not parsed.hostname:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    return scheme, parsed.hostname, port or _DEFAULT_PORTS[scheme]
 
 
 @app.middleware("http")
@@ -102,9 +162,10 @@ async def csrf_origin_guard(request: Request, call_next):
     with '/admin/', if an Origin or Referer header is present it must resolve to a host that matches
     the request Host; a mismatch, or an opaque/unparseable origin (e.g. "Origin: null" from a
     sandboxed form), is rejected with 403. Requests carrying neither header (same-origin edge cases or
-    non-browser API clients, which are not a CSRF vector) are allowed through. Host matching is by
-    hostname only, since nginx forwards Host as "$host:$server_port" while browsers omit the
-    default port from Origin/Referer.
+    non-browser API clients, which are not a CSRF vector) are allowed through. The scheme, host name and
+    port must all match; the server's own origin comes from the X-Forwarded-Proto and X-Forwarded-Host
+    headers set by nginx (falling back to the request scheme and Host), and default ports are filled in
+    on both sides.
 
     :param request: The incoming request.
     :param call_next: The next handler in the middleware chain.
@@ -112,10 +173,11 @@ async def csrf_origin_guard(request: Request, call_next):
     """
     if request.method in CSRF_PROTECTED_METHODS and request.url.path.startswith('/admin/'):
         source = request.headers.get('origin') or request.headers.get('referer')
-        host = request.headers.get('host')
+        host = request.headers.get('x-forwarded-host') or request.headers.get('host')
         if source and host:
-            source_host = urlparse(source).hostname
-            if source_host is None or source_host != host.split(':')[0]:
+            scheme = request.headers.get('x-forwarded-proto') or request.url.scheme
+            server_origin = normalized_origin(f'{scheme}://{host}')
+            if server_origin is None or normalized_origin(source) != server_origin:
                 return JSONResponse(status_code=403, content={'detail': 'Cross-origin request blocked.'})
     return await call_next(request)
 
@@ -205,7 +267,7 @@ async def create_project(response: Response,
         k = k.strip()
         if k:
             extra_columns[k] = v
-    with db_cursor() as cursor:
+    async with async_db_cursor() as cursor:
         hash_name = int(hashlib.sha256((project_name + uuid.uuid4().hex).encode('utf-8')).hexdigest(), 16) % 10**15
 
         out_file_path_html = f"{BASE_DIR}/static/projects/{hash_name}.html"
@@ -346,7 +408,7 @@ async def create_hits(project_id, project_name, html_template, input_csv, platfo
             'html': f'{BASE_URL}/{html_path}'}
 
     # persist the HITs and finalize the project in a single short DB transaction
-    with db_cursor() as cursor:
+    async with async_db_cursor() as cursor:
         for record in hit_records:
             cursor.execute("""INSERT INTO "Hits"(project_id, inputs, hash_id) VALUES(%s, %s, %s)""",
                            record)
@@ -418,35 +480,48 @@ def get_random_hit(request: Request, id: int, worker_id: str = None):
         
         hit = cursor.fetchone()
         if hit:
-            hit_url = f'{BASE_URL}/static/hits/{hit["hash_id"]}.html?'+'assignmentId={0}&campaign_id=hit_app_server'+wid
+            # Relative to /api/projects/{id}/random_hit, so it also works before an admin page sets BASE_URL.
+            hit_url = f'../../static/hits/{hit["hash_id"]}.html?'+'assignmentId={0}&campaign_id=hit_app_server'+wid
             return RedirectResponse(hit_url)
         else:
             return {"message": "No available HITs for this worker."}
 
 
+# Assignment ids that are placeholders, not a real assignment (random_hit links, pages opened without one).
+_PLACEHOLDER_ASSIGNMENT_IDS = frozenset({'', 'not_set', 'to_be_set', '{0}', '%7b0%7d'})
+
+
 @app.get("/projects/{id}/answer_exists")
-def answer_exists(id: int, hit_id: str, worker_id: str = None):
+def answer_exists(id: int, hit_id: str, worker_id: str = None, assignment_id: str = None):
     """
     Check whether an answer already exists for a given HIT and worker within a project.
 
     Server-side replacement for the client localStorage duplicate check: a worker who has
-    already submitted an answer for this HIT must not be allowed to answer it again.
+    already submitted an answer for this HIT must not be allowed to answer it again. A stored
+    answer from the same real assignment is a retry of that assignment (for example after the
+    response to the submission was lost), so the page may be submitted again; add_answer then
+    keeps the original validation code.
 
     :param id: The project id.
     :param hit_id: The HIT identifier (matches "Answers"."HITId" / "Hits".hash_id).
     :param worker_id: The worker identifier (Prolific PID or local worker id).
-    :return: A dict with "answered" (bool) and "count" (number of matching answers).
+    :param assignment_id: The assignment id shown on the page, if any.
+    :return: A dict with "answered" (bool), "count" (number of matching answers) and
+        "same_assignment" (bool, a matching answer has this real assignment id).
     """
     if worker_id is None or worker_id == "":
-        return {"answered": False, "count": 0}
+        return {"answered": False, "count": 0, "same_assignment": False}
+    if assignment_id is not None and assignment_id.lower() in _PLACEHOLDER_ASSIGNMENT_IDS:
+        assignment_id = None
     with db_cursor() as cursor:
         cursor.execute(
-            """SELECT COUNT(*) as count FROM "Answers"
+            """SELECT COUNT(*) as count, COALESCE(BOOL_OR("AssignmentId" = %s), false) AS same_assignment
+               FROM "Answers"
                WHERE "ProjectId" = %s AND "HITId" = %s AND "WorkerId" = %s""",
-            (id, hit_id, worker_id))
+            (assignment_id, id, hit_id, worker_id))
         result = cursor.fetchone()
         count = result['count']
-        return {"answered": count > 0, "count": count}
+        return {"answered": count > 0, "count": count, "same_assignment": bool(result['same_assignment'])}
 
 
 @app.post("/admin/projects/{id}/answers/download")
@@ -467,14 +542,14 @@ async def create_ans_csv(project_id):
     print('start background task to create answer csv')
     hits = {}
     # get the HITs
-    with db_cursor() as cursor:
+    async with async_db_cursor() as cursor:
         cursor.execute("""SELECT inputs, hash_id FROM "Hits" where "project_id" = %s """, (project_id, ))
         for hit in cursor.fetchall():
             hits[hit['hash_id']] = hit['inputs']
     # create the answer csv
     answers = []
     print(f"Project {project_id} has {len(hits)} hits")
-    with db_cursor() as cursor:
+    async with async_db_cursor() as cursor:
         cursor.execute("""SELECT * FROM "Answers" where "ProjectId" = %s """, (project_id, ))
         for ans in cursor.fetchall():
             ans_part = ans.pop('Answer')
@@ -490,7 +565,7 @@ async def create_ans_csv(project_id):
     await write_dict_as_csv(answers, f'{BASE_DIR}/{ans_path}')
     print ("done writing answers to csv")
     
-    with db_cursor() as cursor:
+    async with async_db_cursor() as cursor:
         cursor.execute("""UPDATE "Projects" SET  answer_link =%s, answer_link_created_at=NOW() WHERE "id"=%s RETURNING answer_link_created_at """,
                        (BASE_URL+"/"+ans_path, project_id))
         if cursor.rowcount == 0:
@@ -503,6 +578,7 @@ async def create_ans_csv(project_id):
 
 
 _FORMULA_PREFIXES = ('=', '+', '-', '@', '\t', '\r')
+_PLAIN_NUMBER = re.compile(r'[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?')
 
 
 def escape_csv_formula(value):
@@ -511,12 +587,13 @@ def escape_csv_formula(value):
 
     A cell whose value begins with '=', '+', '-', '@', TAB or CR can be executed as a formula
     when the exported CSV is opened in Excel/Sheets. Prefixing such string values with a single
-    quote makes the spreadsheet treat them as text.
+    quote makes the spreadsheet treat them as text. Plain numbers such as '-1' or '+3' are not
+    formulas and stay unchanged, so ratings and other numeric answers keep their values.
 
     :param value: The cell value.
     :return: The value, prefixed with a single quote if it could be interpreted as a formula.
     """
-    if isinstance(value, str) and value and value[0] in _FORMULA_PREFIXES:
+    if isinstance(value, str) and value and value[0] in _FORMULA_PREFIXES and not _PLAIN_NUMBER.fullmatch(value):
         return "'" + value
     return value
 
@@ -560,7 +637,7 @@ async def add_answer(response: Response, info : Request, x_real_ip: str = Header
     """
     req_info = await info.json()
     key_data, answers = json_formater(req_info, 'Answer.')
-    with db_cursor() as cursor:
+    async with async_db_cursor() as cursor:
         v_code = generate_vcode()
         answers['v_code'] = v_code
         if x_real_ip is not None:

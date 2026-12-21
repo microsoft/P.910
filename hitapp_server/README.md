@@ -105,10 +105,27 @@ No host name is written in the code. These are the values tied to an installatio
 | Admin user and password | `front-end/.htpasswd` | Required. Create it (step 4). |
 | TLS certificate | Host folder `/etc/cert` (mounted in `docker-compose.yml`) and file name `hitapp.pem` (`ssl_certificate` and `ssl_certificate_key` in `front-end/nginx.conf`) | Required. Put the certificate at `/etc/cert/hitapp.pem`, or change the folder in `docker-compose.yml` and the file name in `front-end/nginx.conf` (step 5). |
 | Host name in HIT URLs and download links | Not configured. `set_base_url` in `api/main.py` takes it from the first admin page opened after each start. | Open the admin pages with your DNS name (step 7). |
+| Security policy of the HIT pages | `.env`: `HIT_CSP` (`relaxed` or `strict`, default `relaxed`) | Optional. See [HIT page security policy](#hit-page-security-policy). |
 | Ports | `ports` of `frontend` in `docker-compose.yml`: 80 and 443 | Optional. |
 | Largest upload | `client_max_body_size 20M` in `front-end/nginx.conf` | Optional. Raise it for larger templates or CSV files. |
 | Backup retention | `-mtime +30` in `backup_database.sh` (30 days) | Optional. |
-| jQuery and Bootstrap | Versions and URLs in `download_assets.sh` and, for the AMT page, `configure/configs/online.yaml` | Optional. |
+| jQuery and Bootstrap | Versions and URLs in `download_assets.sh` and, for the AMT and Prolific pages, `configure/configs/online.yaml` | Optional. |
+
+## HIT page security policy
+
+nginx sends a Content-Security-Policy header with every HIT page. `HIT_CSP` in `.env` selects one of two policies:
+
+| `HIT_CSP` | File | Use it when |
+|---|---|---|
+| `relaxed` (default) | `front-end/hit-csp-relaxed.conf` | Any HIT template. Scripts are not restricted; framing the HIT pages, plugins and changing the base URL are blocked. The templates in `../src/template` need this policy. |
+| `strict` | `front-end/hit-csp-strict.conf` | Every `<script>` tag of your HIT template has `nonce="csp_nonce_token"`, no script is loaded from a CDN and there are no inline event handlers such as `onclick="..."`. Scripts then run only from this server or with the nonce that nginx writes into each page, which limits the damage of injected markup. |
+
+The policy applies to existing HIT pages too, so switch to `strict` only when all projects that are still running use such
+templates. After changing `HIT_CSP`, apply it with:
+
+```bash
+sudo docker compose up -d frontend
+```
 
 ## Backups
 
@@ -179,6 +196,10 @@ Changes that affect existing installations:
 * HTTPS is required. `docker-compose.yml` and `front-end/nginx.conf` replace `docker-compose-sec.yml` and `front-end/nginx.conf.sec`.
 * No default admin password is shipped any more. Create `front-end/.htpasswd` as in step 4.
 * Admin requests go to `/api/admin/...` and need the admin login; HIT pages, answers and the verification page stay public.
+* HIT pages get a Content-Security-Policy. The default (`HIT_CSP=relaxed`) keeps existing HIT pages and templates working; see
+	[HIT page security policy](#hit-page-security-policy).
+* The Prolific description page is now generated from `api/res/prolific_description.html.template`; run the configure step
+	(step 3 of [Set up a new server](#set-up-a-new-server)) after updating.
 * The offline configuration (`docker-compose-offline.yml`, `configure/configs/offline.yaml`) was removed.
 
 ## Stop the server

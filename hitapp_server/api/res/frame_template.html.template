@@ -61,6 +61,8 @@ function getLocalWorkerID(){
 		createCookie(c_name,"loc"+id,1440*7*4)
 		local_worker_id = readCookie(c_name);		
 	}
+	// Also keep the id in a real cookie: random_hit reads it there to skip the HITs this browser already answered.
+	document.cookie = c_name + "=" + encodeURIComponent(local_worker_id) + "; path=/; max-age=" + (60*60*24*7*4) + "; SameSite=Lax; Secure";
 	return local_worker_id;
 }
 
@@ -142,12 +144,15 @@ function isAssignmentEligible(){
     hit_id = $("input[name=HITId]").val();
     worker_id = $("input[name=WorkerId]").val();
     project_id = $("input[name=ProjectId]").val();
+    assignment_id = $("input[name=AssignmentId]").val();
     $.ajax({
         url: '../../projects/' + project_id + '/answer_exists',
         type: 'get',
-        data: {hit_id: hit_id, worker_id: worker_id},
+        data: {hit_id: hit_id, worker_id: worker_id, assignment_id: assignment_id},
         success: function(data){
-            if (data && data.answered){
+            // An answer from this same assignment means the page was reloaded after submitting (for example
+            // because the response was lost): let the worker submit again; the server keeps the original code.
+            if (data && data.answered && !data.same_assignment){
                 hide_hit();
             }
         },
