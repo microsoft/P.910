@@ -326,8 +326,10 @@ def generate_hit_id(row):
 
 
 _UPLOADED_TEMPLATE_VAR = re.compile(r'\$\{([^${}]*)\}')
-# nginx replaces this marker with the per-request nonce of HIT_CSP=strict (front-end/nginx.conf).
+# nginx replaces this marker with the per-request nonce of HIT_CSP=strict (front-end/nginx.conf). Its sub_filter
+# matches regardless of case, so every other spelling of the marker is defused too.
 _CSP_NONCE_MARKER = 'csp_nonce_token'
+_CSP_NONCE_MARKER_ANY_CASE = re.compile(re.escape(_CSP_NONCE_MARKER), re.IGNORECASE)
 _CSP_NONCE_DEFUSED = 'csp-nonce-token'
 
 
@@ -341,8 +343,9 @@ def get_customized_html(template_text, row):
     whose key is not provided renders as empty, matching the previous behaviour for
     undefined variables.
 
-    Only the template's own csp_nonce_token markers are kept. A marker that a substituted value contains or
-    forms with its neighbours becomes csp-nonce-token, so injected markup never gets the HIT_CSP=strict nonce.
+    Only the template's own csp_nonce_token markers are kept. A marker in any letter case that a substituted value
+    contains or forms with its neighbours becomes csp-nonce-token, so injected markup never gets the HIT_CSP=strict
+    nonce.
 
     :param template_text: The raw uploaded HIT template text.
     :param row: Dict of substitution values (CSV columns merged with key/value pairs).
@@ -353,10 +356,11 @@ def get_customized_html(template_text, row):
         key = match.group(1).strip()
         value = row.get(key)
         return str(value) if value is not None else ''
-    # The marker has no prefix that is also its suffix, so no new marker can span the ones kept between the parts.
+    # The marker has no prefix that is also its suffix, in any letter case, so no new marker can span the ones kept
+    # between the parts.
     parts = template_text.split(_CSP_NONCE_MARKER)
     return _CSP_NONCE_MARKER.join(
-        _UPLOADED_TEMPLATE_VAR.sub(repl, part).replace(_CSP_NONCE_MARKER, _CSP_NONCE_DEFUSED) for part in parts)
+        _CSP_NONCE_MARKER_ANY_CASE.sub(_CSP_NONCE_DEFUSED, _UPLOADED_TEMPLATE_VAR.sub(repl, part)) for part in parts)
 
 
 def get_script_hashes(html_content, script_ids):
