@@ -22,7 +22,7 @@ services:
     restart: always
     container_name: dbx
     volumes:
-      - dev_data2:/var/lib/postgresql/data
+      - ./postgres-data:/var/lib/postgresql/data
       - ./db-backups:/backups
       - ./db/sql/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh
     env_file:
@@ -55,12 +55,4 @@ services:
 networks:
   internal:
     driver: bridge
-
-volumes:  
-   dev_data2:
-     driver: local
-     driver_opts:
-       type: none
-       o: bind
-       device: ./postgres-data
 

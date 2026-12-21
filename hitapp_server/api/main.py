@@ -331,7 +331,8 @@ def get_script_hash(html_content, script_id):
     soup = BeautifulSoup(html_content, "html.parser")
     script_tag = soup.find("script", id=script_id)
     if script_tag:
-        script_content = script_tag.string.strip()
+        # .string is None for an empty <script> tag
+        script_content = (script_tag.string or "").strip()
         hash_object = hashlib.sha256(script_content.encode())
         script_hash = hash_object.hexdigest()
         return script_content, script_hash
@@ -678,7 +679,11 @@ def generate_vcode():
 
 @app.delete("/admin/projects/{id}")
 def del_project(id: int, background_tasks: BackgroundTasks):
-    """Delete project id's files and HIT/project rows unless it has answers; background_tasks is unused."""
+    """
+    Delete project id's files and HIT/project rows; background_tasks is unused.
+
+    Respond 409 if the project has answers and 404 if it does not exist.
+    """
     with db_cursor() as cursor:
         # check if the project has answers
         cursor.execute("""SELECT count(id) as count FROM "Answers" where "ProjectId"=%s """, (id,))
@@ -687,7 +692,7 @@ def del_project(id: int, background_tasks: BackgroundTasks):
         if result['count'] > 0:
            ans = result['count']
            print(f"Project {id} has {ans} answers, cannot delete it")
-           return {"message": f"Project {id} has {ans} answers, cannot delete it"}
+           raise HTTPException(status_code=409, detail=f"Project {id} has {ans} answers, cannot delete it")
         # delete answers
         #cursor.execute(""" DELETE FROM public."Answers" WHERE  ProjectId= %s""", (id,))
         #conn.commit()
@@ -695,6 +700,8 @@ def del_project(id: int, background_tasks: BackgroundTasks):
         print(id)
         cursor.execute("""SELECT * FROM "Projects" where id =%s """, (str(id), ))
         project = cursor.fetchone()
+        if project is None:
+            raise HTTPException(status_code=404, detail=f"Project {id} not found")
         html = project["data_for_amt"]["html"]
         html_projects = html.replace("downloads/AMT_", "projects/")
         csv_file = project["data_for_amt"]["csv"]

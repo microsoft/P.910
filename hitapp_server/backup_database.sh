@@ -7,10 +7,13 @@
 # Change to script directory
 cd "$(dirname "$0")"
 
-# Load environment variables with proper parsing
-set -a
-source <(grep -v '^#' .env | sed -e 's/[[:space:]]*$//' -e '/^$/d')
-set +a
+# Backups contain answers and worker IDs: make every new file and folder readable only by the owner
+umask 077
+
+# Read the database settings from the dbx container, which Compose started with .env, so .env is
+# never run as shell code
+APP_DB_USER=$(docker exec dbx printenv APP_DB_USER)
+APP_DB_NAME=$(docker exec dbx printenv APP_DB_NAME)
 
 BACKUP_DIR="./db-backups"
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
@@ -19,11 +22,10 @@ BACKUP_FILE="$BACKUP_DIR/backup_$TIMESTAMP.sql"
 # Create backup directory if it doesn't exist
 mkdir -p "$BACKUP_DIR"
 
-# Verify environment variables are loaded
+# Verify the database settings were read
 if [ -z "$APP_DB_USER" ] || [ -z "$APP_DB_NAME" ]; then
-    echo "Error: Environment variables not loaded correctly"
-    echo "APP_DB_USER: $APP_DB_USER"
-    echo "APP_DB_NAME: $APP_DB_NAME"
+    echo "Error: cannot read APP_DB_USER and APP_DB_NAME from the dbx container"
+    echo "Check that the server is running (docker compose up -d) and that both are set in .env"
     exit 1
 fi
 

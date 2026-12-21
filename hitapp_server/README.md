@@ -151,7 +151,8 @@ after the change. Depending on where your participants live, you may also need t
 The database and the `static/` folder are both needed to restore a server.
 
 1. `backup_database.sh` writes a compressed `pg_dump` of the application database to `db-backups/backup_<date>_<time>.sql.gz`
-	and deletes backups older than 30 days. It calls `docker`, so run it as root. Add this line to root's crontab
+	and deletes backups older than 30 days. Only root can read the backups. It calls `docker`, so run it as root.
+	It reads the database user and name from the running `dbx` container. Add this line to root's crontab
 	(`sudo crontab -e`) to run it every night:
 
 	```bash
@@ -200,15 +201,15 @@ with a backup:
 	`front-end/nginx.conf.sec`). Move them aside, pull again, and move `front-end/.htpasswd` back; it is no longer part of
 	the repository.
 2. Stop the server with `sudo docker compose down`.
-3. Remove the old database volume, so the database is created again in `postgres-data/`. Do this only when the backup from
-	step 1 is safe. The volume is named after the folder, normally `hitapp_server_dev_data2` (`sudo docker volume ls` lists it):
+3. Follow steps 3 to 6 of [Set up a new server](#set-up-a-new-server). Keep your `.env`. The database is created again,
+	empty, in `postgres-data/`; the old database volume is no longer used but is kept.
+4. Restore the backup with `sudo ./restore_database.sh`, as in [Move to a new VM](#move-to-a-new-vm).
+5. When the restored server works, remove the old database volume. It is named after the folder, normally
+	`hitapp_server_dev_data2` (`sudo docker volume ls` lists it):
 
 	```bash
 	sudo docker volume rm hitapp_server_dev_data2
 	```
-
-4. Follow steps 3 to 6 of [Set up a new server](#set-up-a-new-server). Keep your `.env`.
-5. Restore the backup with `sudo ./restore_database.sh`, as in [Move to a new VM](#move-to-a-new-vm).
 
 Changes that affect existing installations:
 

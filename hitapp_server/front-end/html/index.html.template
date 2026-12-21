@@ -121,9 +121,14 @@ function delete_project(id){
 			type: 'DELETE',
 			success: function(result) {
 				alert('Project '+id+' deleted');
+				location.reload();
+			},
+			// The server refuses to delete a project with answers (409); say so instead of reloading silently.
+			error: function(xhr) {
+				var detail = xhr.responseJSON && xhr.responseJSON.detail;
+				alert('Project '+id+' was not deleted: '+(detail || xhr.status+' '+xhr.statusText));
 			}
 		});
-		location.reload();
 	}
 }
 

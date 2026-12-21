@@ -27,22 +27,23 @@ BACKUP_FILE=$(realpath "$1")
 # Change to script directory
 cd "$(dirname "$0")"
 
-# Load environment variables with proper parsing
-set -a
-source <(grep -v '^#' .env | sed -e 's/[[:space:]]*$//' -e '/^$/d')
-set +a
-
-if [ -z "${POSTGRES_USER:-}" ] || [ -z "${APP_DB_USER:-}" ] || [ -z "${APP_DB_NAME:-}" ]; then
-    echo "Error: POSTGRES_USER, APP_DB_USER and APP_DB_NAME must be set in .env"
-    exit 1
-fi
-
 if ! docker ps >/dev/null 2>&1; then
     echo "Error: cannot reach Docker. Run this script with sudo or as a member of the docker group."
     exit 1
 fi
 if ! docker ps --format '{{.Names}}' | grep -qx dbx; then
     echo "Error: the dbx container is not running. Start the server first: docker compose up -d"
+    exit 1
+fi
+
+# Read the database settings from the dbx container, which Compose started with .env, so .env is
+# never run as shell code
+POSTGRES_USER=$(docker exec dbx printenv POSTGRES_USER || true)
+APP_DB_USER=$(docker exec dbx printenv APP_DB_USER || true)
+APP_DB_NAME=$(docker exec dbx printenv APP_DB_NAME || true)
+
+if [ -z "$POSTGRES_USER" ] || [ -z "$APP_DB_USER" ] || [ -z "$APP_DB_NAME" ]; then
+    echo "Error: POSTGRES_USER, APP_DB_USER and APP_DB_NAME must be set in .env"
     exit 1
 fi
 

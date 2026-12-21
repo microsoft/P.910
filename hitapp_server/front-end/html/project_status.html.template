@@ -189,6 +189,10 @@ function prepare_ans_download(){
 				$("#download_ans").html("Could not start the export. Please refresh the page and try again.");
 				$("#loader_ans").hide();
 			});
+	}).fail(function(){
+		if (poll_token !== answer_poll_token){ return; }
+		$("#download_ans").html("Could not read the project. Please refresh the page and try again.");
+		$("#loader_ans").hide();
 	});
 }
 
