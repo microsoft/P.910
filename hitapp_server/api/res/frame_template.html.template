@@ -7,6 +7,14 @@
 -->
 <html><head><title></title><meta http-equiv="Content-Type" content="text/html; charset=UTF-8"/>
 <script src="<<JQUERY_JS>>"></script>
+<style>
+    #storage_notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0 0 12px 0;
+        padding: 10px 16px; background: #f1f3f5; border-bottom: 1px solid #ced4da; color: #212529;
+        font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; font-size: 14px; line-height: 1.4; }
+    #storage_notice[hidden] { display: none; }
+    #storage_notice p { flex: 1 1 320px; margin: 0; }
+    #storage_notice button { padding: 4px 24px; font-size: 14px; cursor: pointer; }
+</style>
 </head> <body>
 <script type="text/javascript" id="js_part1" nonce="csp_nonce_token">
 
@@ -43,7 +51,6 @@ function setIds(){
   document.getElementById('workerId').value = workerId;  
   document.getElementById('campaignId').value = getURLParam('campaign_id', "");  
   document.getElementById('studyId').value = getURLParam('study_id', "");
-  document.getElementById('device_id').value = getDeviceId();
   
 
   url = window.location.href;
@@ -64,21 +71,6 @@ function getLocalWorkerID(){
 	// Also keep the id in a real cookie: random_hit reads it there to skip the HITs this browser already answered.
 	document.cookie = c_name + "=" + encodeURIComponent(local_worker_id) + "; path=/; max-age=" + (60*60*24*7*4) + "; SameSite=Lax; Secure";
 	return local_worker_id;
-}
-
-/**
- * Return a persistent, per-browser identifier, generated once and stored in localStorage
- * (~1 year), then sent with each submission for analytics.
- */
-function getDeviceId(){
-	d_name = "device_id";
-	device_id = readCookie(d_name);
-	if (!device_id){
-		let id = Date.now().toString(36) + Math.random().toString(36).substring(2) + Math.random().toString(36).substring(2);
-		createCookie(d_name, "dev_" + id, 1440*365);
-		device_id = readCookie(d_name);
-	}
-	return device_id;
 }
 
 
@@ -174,6 +166,28 @@ function show_connection_error(){
 	$("#connection_error").show();
 }
 
+var STORAGE_NOTICE_KEY = 'storage_notice';
+// Increase the version when the notice text changes so that it is shown again.
+var STORAGE_NOTICE_VERSION = '1';
+
+/**
+ * Show the cookie and browser storage notice until this browser acknowledges its current version.
+ *
+ * @returns {void}
+ */
+function showStorageNotice() {
+    var notice = document.getElementById('storage_notice');
+    if (readCookie(STORAGE_NOTICE_KEY) === STORAGE_NOTICE_VERSION) {
+        return;
+    }
+    notice.hidden = false;
+    document.getElementById('storage_notice_ok').addEventListener('click', function () {
+        // Remember the acknowledgement for about 6 months.
+        createCookie(STORAGE_NOTICE_KEY, STORAGE_NOTICE_VERSION, 60 * 24 * 182);
+        notice.hidden = true;
+    });
+}
+
 function update_platform_specifics() {
 	platform = "{{cfg.platform}}";
 	if (platform == "PL") {
@@ -186,6 +200,7 @@ function update_platform_specifics() {
 }
 
 $(function() {
+    showStorageNotice();
     setIds();
     isAssignmentEligible();
     update_platform_specifics();
@@ -221,6 +236,12 @@ $(function() {
 
 
 </script>
+<section id="storage_notice" aria-label="Cookies and browser storage" hidden>
+    <p><strong>Cookies and browser storage.</strong> This study stores a few items in your browser that are necessary
+        to run it. They are not used for advertising or to track you on other websites.
+        If you do not agree, please close this page and return the task.</p>
+    <button type="button" id="storage_notice_ok">OK</button>
+</section>
 <form id="hit-form" autocomplete="off">
 <input type="hidden" name="HITId" value="{{cfg.hit_id}}" /> 	 
 <input type="hidden" name="HITTypeId" value="{{cfg.hit_type_id}}" /> 
@@ -230,7 +251,6 @@ $(function() {
 <input type="hidden" id = "url" name="url" value="to_be_set" />
 <input type="hidden" id = "campaignId" name="campaignId" value="to_be_set" />
 <input type="hidden" id = "ProjectId" name="ProjectId" value="{{cfg.project_id}}" />
-<input type="hidden" id = "device_id" name="device_id" value="to_be_set" />
 <input id="submission_time" name="submission_time" type="hidden" value="" />
 <input id="work_duration_sec" name="work_duration_sec" type="hidden" value="" />
 

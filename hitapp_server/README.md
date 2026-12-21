@@ -127,6 +127,25 @@ templates. After changing `HIT_CSP`, apply it with:
 sudo docker compose up -d frontend
 ```
 
+## Cookie and browser storage notice
+
+On their first visit, participants see a short notice at the top of the HIT page: the page stores a few items in their
+browser that are needed to run the study, they are not used for advertising or tracking, and participants who do not agree
+should close the page and return the task. The task stays usable below the notice. **OK** hides it for about 6 months.
+
+The HIT pages store:
+
+| Item | Where | Kept for | Purpose |
+|---|---|---|---|
+| `w_id` | Cookie and local storage | 4 weeks | A random ID, only when the platform does not pass a worker ID, so that the same task is not shown twice. |
+| Study progress | Local storage | 30 minutes to 30 days, set in the template's config | Session, qualification, training and setup status, and the number of tasks done. |
+| `storage_notice` | Local storage | About 6 months | The participant has seen the notice. |
+
+The notice text is in `api/res/frame_template.html.template` (element `storage_notice`). After changing it, increase
+`STORAGE_NOTICE_VERSION` in the same file so that participants see the new text, and run the configure step (step 3 of
+[Set up a new server](#set-up-a-new-server)). The notice is part of the generated HIT pages, so it appears in projects created
+after the change. Depending on where your participants live, you may also need to link a privacy notice from it.
+
 ## Backups
 
 The database and the `static/` folder are both needed to restore a server.
@@ -200,6 +219,8 @@ Changes that affect existing installations:
 	[HIT page security policy](#hit-page-security-policy).
 * The Prolific description page is now generated from `api/res/prolific_description.html.template`; run the configure step
 	(step 3 of [Set up a new server](#set-up-a-new-server)) after updating.
+* HIT pages of new projects show a cookie and browser storage notice; see
+	[Cookie and browser storage notice](#cookie-and-browser-storage-notice).
 * The offline configuration (`docker-compose-offline.yml`, `configure/configs/offline.yaml`) was removed.
 
 ## Stop the server
