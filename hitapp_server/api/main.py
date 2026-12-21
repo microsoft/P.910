@@ -222,24 +222,6 @@ async def upload_test(request: Request) -> Response:
         pass
     return Response(status_code=204)
 
-@app.post("/upload-test/instrumented")
-async def upload_test_instrumented(request: Request):
-    """
-    Same as /upload-test, but returns JSON with bytes + server-side Mbps.
-    Useful for debugging or cross-checking the client calculation.
-    """
-    start = time.perf_counter()
-    total = 0
-    async for chunk in request.stream():
-        total += len(chunk)
-    ms = (time.perf_counter() - start) * 1000.0
-    mbps = (total * 8) / (ms / 1000.0) / 1e6 if ms > 0 else 0.0
-    return {
-        "bytes_received": total,
-        "duration_ms": round(ms, 2),
-        "throughput_mbps": round(mbps, 2),
-    }
-
 
 @app.post("/admin/projects")
 async def create_project(response: Response,
