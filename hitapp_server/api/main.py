@@ -309,17 +309,26 @@ def get_customized_html(template_text, row):
     return _UPLOADED_TEMPLATE_VAR.sub(repl, template_text)
 
 
-def get_script_hash(html_content, script_id):
-    """Return the stripped text and SHA-256 hex digest of the script with script_id, or (None, None)."""
+def get_script_hashes(html_content, script_ids):
+    """
+    Hash the scripts with the given ids, parsing html_content once.
+
+    :param html_content: The generated HIT page.
+    :param script_ids: Ids of the <script> tags to hash.
+    :return: The SHA-256 hex digest of each script's stripped text, in script_ids order; None for an id
+        without a <script> tag.
+    """
     soup = BeautifulSoup(html_content, "html.parser")
-    script_tag = soup.find("script", id=script_id)
-    if script_tag:
+    digests = []
+    for script_id in script_ids:
+        script_tag = soup.find("script", id=script_id)
+        if script_tag is None:
+            digests.append(None)
+            continue
         # .string is None for an empty <script> tag
         script_content = (script_tag.string or "").strip()
-        hash_object = hashlib.sha256(script_content.encode())
-        script_hash = hash_object.hexdigest()
-        return script_content, script_hash
-    return None, None
+        digests.append(hashlib.sha256(script_content.encode()).hexdigest())
+    return digests
 
 
 async def create_hits(project_id, project_name, html_template, input_csv, platform, extra_columns=None):
@@ -364,10 +373,9 @@ async def create_hits(project_id, project_name, html_template, input_csv, platfo
             config['platform'] = platform
             form_html = form_template.render(cfg=config)
             out_path = os.path.join(f'{BASE_DIR}/static/hits', hit_id + '.html')
-            hashes = ''
-            for id in ids:
-                tag, h = get_script_hash(form_html, id)
-                hashes = hashes + f"sha256-{h};"
+            # Parsing the page takes tens of milliseconds; a worker thread keeps the API serving requests meanwhile.
+            digests = await run_in_threadpool(get_script_hashes, form_html, ids)
+            hashes = ''.join(f"sha256-{h};" for h in digests)
 
             form_html = form_html.replace("#hash_s_js_all#", hashes)
             async with aiofiles.open(out_path, 'w', encoding="utf8") as file:
@@ -382,7 +390,8 @@ async def create_hits(project_id, project_name, html_template, input_csv, platfo
     csv_path = f'static/downloads/data_{project_name}.csv'
     html_path = f'static/downloads/AMT_{project_name}.html'
     # if platform == 'PL': header=false otherwise true
-    await write_dict_as_csv(hit_urls, f'{BASE_DIR}/{csv_path}', header=False if platform == 'PL' else True)
+    await run_in_threadpool(write_dict_as_csv, hit_urls, f'{BASE_DIR}/{csv_path}',
+                            header=False if platform == 'PL' else True)
     if platform == 'PL':
         copyfile(f'{BASE_DIR}/res/prolific_description.html', f'{BASE_DIR}/{html_path}')
     else:
@@ -534,7 +543,7 @@ async def create_ans_csv(project_id):
     
     ans_path = f'static/downloads/Batch_{project_id}.csv'
     print ("start writing answers to csv")
-    await write_dict_as_csv(answers, f'{BASE_DIR}/{ans_path}')
+    await run_in_threadpool(write_dict_as_csv, answers, f'{BASE_DIR}/{ans_path}')
     print ("done writing answers to csv")
     
     async with async_db_cursor() as cursor:
@@ -570,8 +579,12 @@ def escape_csv_formula(value):
     return value
 
 
-async def write_dict_as_csv(dic_to_write, file_name, header=True):
-    """Write dict rows to file_name as CSV, with empty strings for missing values and escaped formulas."""
+def write_dict_as_csv(dic_to_write, file_name, header=True):
+    """
+    Write dict rows to file_name as CSV, with empty strings for missing values and escaped formulas.
+
+    Synchronous and CPU-bound for large exports: call it with run_in_threadpool from async code.
+    """
     df = pd.DataFrame(dic_to_write)
     df = df.fillna("")
     

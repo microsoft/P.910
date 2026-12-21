@@ -122,9 +122,10 @@ else
                 
                 echo "    <<$placeholder>> -> $value"
                 
-                # Use sed with different delimiter to avoid issues with slashes
-                # Replace <<PLACEHOLDER>> with value
-                sed -i "s|<<${placeholder}>>|${value}|g" "$TARGET"
+                # sed with | as delimiter, so slashes need no escaping; escape \, & and | in the value, which
+                # sed would otherwise treat as an escape, the matched text and the delimiter
+                escaped_value=$(printf '%s' "$value" | sed -e 's/[\\&|]/\\&/g')
+                sed -i "s|<<${placeholder}>>|${escaped_value}|g" "$TARGET"
             done <<< "$SUBST_KEYS"
             
             echo "  ✓ Substitutions complete"
