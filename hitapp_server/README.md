@@ -223,19 +223,19 @@ with a backup:
 Changes that affect existing installations:
 
 * HTTPS is required. `docker-compose.yml` and `front-end/nginx.conf` replace `docker-compose-sec.yml` and `front-end/nginx.conf.sec`.
-* No default admin password is shipped any more. Create `front-end/.htpasswd` as in step 4.
+* The repository no longer contains an admin login. Create your own `front-end/.htpasswd` as in step 4.
 * Admin requests go to `/api/admin/...` and need the admin login; HIT pages, answers and the verification page stay public.
 * HIT pages get a Content-Security-Policy. The default (`HIT_CSP=relaxed`) keeps existing HIT pages and templates working; see
 	[HIT page security policy](#hit-page-security-policy).
 * HIT pages of new projects show a cookie and browser storage notice; see
 	[Cookie and browser storage notice](#cookie-and-browser-storage-notice).
 * The host name in the HIT URLs of new projects comes from `PUBLIC_BASE_URL` in `.env`, or from the admin request that creates
-	the project; the Referer header is no longer used. Add `PUBLIC_BASE_URL` to your `.env`.
-* The answer endpoint checks each answer: it must name a HIT of the project in its URL (HTTP 400 otherwise) and stay within the
-	[answer limits](#settings-for-your-installation) (HTTP 413 otherwise). nginx limits the request rate of the public API (HTTP 429).
+	the project. Add `PUBLIC_BASE_URL` to your `.env`.
+* The answer endpoint rejects invalid answers (HTTP 400) and answers beyond the
+	[answer limits](#settings-for-your-installation) (HTTP 413). nginx limits the request rate of the public API (HTTP 429).
 	HIT pages of new projects ask participants to submit again when an answer could not be sent.
-* New database migrations index the answer lookups by project (`2026-12-21_answers_lookup_index.sql`) and require
-	`ProjectId` and `HITId` in new answers (`2026-12-22_answers_require_ids.sql`). `restore_database.sh` applies them.
+* New database migrations (`2026-12-21_answers_lookup_index.sql`, `2026-12-22_answers_require_ids.sql`) add indexes and a check
+	for new answers. `restore_database.sh` applies them.
 * The offline configuration (`docker-compose-offline.yml`, `configure/configs/offline.yaml`) was removed.
 
 ## Stop the server
