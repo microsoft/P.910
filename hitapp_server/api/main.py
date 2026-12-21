@@ -16,6 +16,7 @@ import time,random
 import threading
 import hashlib
 import ipaddress
+import math
 import uuid
 import aiofiles
 import os
@@ -815,8 +816,8 @@ def check_answer_fields(fields):
 
     :param fields: The parsed request body: a list of {"name": ..., "value": ...} objects, as jQuery's
         serializeArray makes them.
-    :raises HTTPException: 400 when fields is not such a list or a value is not a string, number, boolean or null;
-        413 when there are more than MAX_ANSWER_FIELDS fields or a name or value is too long.
+    :raises HTTPException: 400 when fields is not such a list or a value is not a string, finite number, boolean or
+        null; 413 when there are more than MAX_ANSWER_FIELDS fields or a name or value is too long.
     """
     if not isinstance(fields, list):
         raise HTTPException(status_code=400, detail="The answer must be a list of form fields.")
@@ -828,6 +829,9 @@ def check_answer_fields(fields):
         value = field["value"]
         if value is not None and not isinstance(value, (str, int, float, bool)):
             raise HTTPException(status_code=400, detail="An answer value must be text, a number or a boolean.")
+        # Python's JSON parser accepts NaN and Infinity and turns 1e309 into infinity; the database rejects them.
+        if isinstance(value, float) and not math.isfinite(value):
+            raise HTTPException(status_code=400, detail="An answer number must be finite.")
         if len(field["name"]) > MAX_FIELD_NAME_LENGTH:
             raise HTTPException(status_code=413,
                                 detail=f"Answer field names can have at most {MAX_FIELD_NAME_LENGTH} characters.")
@@ -961,11 +965,16 @@ def generate_vcode():
 @app.delete("/admin/projects/{id}")
 def del_project(id: int, background_tasks: BackgroundTasks):
     """
-    Delete project id's files and HIT/project rows; background_tasks is unused.
+    Delete project id's HIT/project rows and, once that is committed, its files; background_tasks is unused.
 
-    Respond 409 if the project has answers and 404 if it does not exist.
+    Respond 409 if the project has answers and 404 if it does not exist. The HIT rows are locked before the answers
+    are counted: an answer that is being stored holds FOR SHARE on its HIT (see store_answer), so the count waits
+    for it, and a later answer waits until the HITs are deleted and is then rejected. A failed deletion keeps the
+    files.
     """
     with db_cursor() as cursor:
+        cursor.execute("""SELECT hash_id FROM "Hits" WHERE project_id = %s FOR UPDATE""", (id,))
+        hits = cursor.fetchall()
         # check if the project has answers
         cursor.execute("""SELECT count(id) as count FROM "Answers" where "ProjectId"=%s """, (id,))
         result = cursor.fetchone()
@@ -974,34 +983,21 @@ def del_project(id: int, background_tasks: BackgroundTasks):
            ans = result['count']
            print(f"Project {id} has {ans} answers, cannot delete it")
            raise HTTPException(status_code=409, detail=f"Project {id} has {ans} answers, cannot delete it")
-        # delete answers
-        #cursor.execute(""" DELETE FROM public."Answers" WHERE  ProjectId= %s""", (id,))
-        #conn.commit()
-        # delete files
         print(id)
         cursor.execute("""SELECT * FROM "Projects" where id =%s """, (str(id), ))
         project = cursor.fetchone()
         if project is None:
             raise HTTPException(status_code=404, detail=f"Project {id} not found")
         html = project["data_for_amt"]["html"]
-        html_projects = html.replace("downloads/AMT_", "projects/")
         csv_file = project["data_for_amt"]["csv"]
-        csv_projects = csv_file.replace("downloads/data_", "projects/")
-        delete_file(html)
-        delete_file(csv_file)
-        delete_file(html_projects)
-        delete_file(csv_projects)
-        
-        # delete HITs
-        cursor.execute("""SELECT hash_id FROM "Hits" WHERE  project_id= %s""", (id,))
-        hits = []
-        for hit in cursor.fetchall():
-            hits.append(hit)
+        project_files = [html, csv_file, html.replace("downloads/AMT_", "projects/"),
+                         csv_file.replace("downloads/data_", "projects/")]
         print(hits)
-        #background_tasks.add_task(delete_file, project_id, hash_name, out_file_path_html, out_file_path_csv)
         cursor.execute(""" DELETE FROM "Hits" WHERE  project_id= %s""", (id,))
         # delete project
         cursor.execute(""" DELETE FROM "Projects" WHERE  id= %s""", (id,))
+    for file_name in project_files:
+        delete_file(file_name)
 
 def delete_file(filename):
     """Remove a local file or the local path of a server-made URL or /api/... link, printing deletion errors."""

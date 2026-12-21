@@ -4,6 +4,10 @@
 #  Licensed under the MIT License. See License.txt in the project root for license information.
 # ---------------------------------------------------------------------------------------------
 
+# Stop at the first failed command, so a failed conversion is not reported as success.
+set -euo pipefail
+trap 'echo "Error: configuration failed at line $LINENO; the generated files may be incomplete." >&2' ERR
+
 # Default config file
 CONFIG_FILE="configs/online.yaml"
 
@@ -51,7 +55,7 @@ echo ""
 
 # Process convert section
 echo "Processing file conversions..."
-CONVERT_KEYS=$(yq -r '.convert | keys[]' "$CONFIG_FILE" 2>/dev/null)
+CONVERT_KEYS=$(yq -r '(.convert // {}) | keys[]' "$CONFIG_FILE")
 
 if [ -z "$CONVERT_KEYS" ]; then
     echo "  No conversions found in config"
@@ -153,7 +157,7 @@ DOWNLOAD_CHECK=$(yq -r '.download | if . == null then "null" else "exists" end' 
 if [ "$DOWNLOAD_CHECK" = "null" ]; then
     echo "  No downloads to process"
 else
-    DOWNLOAD_KEYS=$(yq -r '.download | keys[]' "$CONFIG_FILE" 2>/dev/null)
+    DOWNLOAD_KEYS=$(yq -r '.download | keys[]' "$CONFIG_FILE")
     
     if [ -z "$DOWNLOAD_KEYS" ]; then
         echo "  No downloads to process"
@@ -180,18 +184,19 @@ else
             
             # Download file
             if command -v curl &> /dev/null; then
-                curl -L -f -o "$TARGET" "$URL"
+                DOWNLOAD=(curl -L -f -o "$TARGET" "$URL")
             elif command -v wget &> /dev/null; then
-                wget -O "$TARGET" "$URL"
+                DOWNLOAD=(wget -O "$TARGET" "$URL")
             else
                 echo "  Error: Neither curl nor wget is installed"
                 exit 1
             fi
             
-            if [ $? -eq 0 ]; then
+            if "${DOWNLOAD[@]}"; then
                 echo "  ✓ Download complete"
             else
                 echo "  ✗ Download failed"
+                exit 1
             fi
             
         done <<< "$DOWNLOAD_KEYS"
