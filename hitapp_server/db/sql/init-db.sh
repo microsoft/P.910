@@ -100,8 +100,8 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-E
 	CREATE UNIQUE INDEX "Answers_pwh_uniq_fwd"
     ON public."Answers" ("ProjectId", "WorkerId", "HITId") WHERE dedup_exempt = false;
 
-	CREATE INDEX "Answers_project_worker_hit_idx"
-    ON public."Answers" ("ProjectId", "WorkerId", "HITId");
+	CREATE INDEX "Answers_hit_worker_idx"
+    ON public."Answers" ("HITId", "WorkerId");
 
 	ALTER TABLE ONLY public."Hits"
     ADD CONSTRAINT "Hits_pkey" PRIMARY KEY (id);

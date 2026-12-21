@@ -15,6 +15,7 @@ from psycopg2.pool import ThreadedConnectionPool
 import time,random
 import threading
 import hashlib
+import ipaddress
 import uuid
 import aiofiles
 import os
@@ -590,6 +591,24 @@ def get_amt_data(request: Request, response: Response, id: int):
         return result
 
 
+def mask_client_ip(ip):
+    """
+    Reduce a client IP address to its network before it is stored with an answer.
+
+    :param ip: The address from the X-Real-IP header, IPv4 or IPv6.
+    :return: The /24 network of an IPv4 address or the /48 network of an IPv6 address, for example
+        '203.0.113.0/24' or '2001:db8:1::/48'; None when ip is not an IP address.
+    """
+    try:
+        address = ipaddress.ip_address(ip.strip())
+    except ValueError:
+        return None
+    if address.version == 6 and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    prefix = 24 if address.version == 4 else 48
+    return str(ipaddress.ip_network(f"{address}/{prefix}", strict=False))
+
+
 @app.post("/answers/{project_id}")
 async def add_answer(response: Response, info : Request, x_real_ip: str = Header(None, alias='X-Real-IP')):
     """
@@ -601,7 +620,7 @@ async def add_answer(response: Response, info : Request, x_real_ip: str = Header
 
     :param response: FastAPI response object.
     :param info: Incoming request carrying the answer payload as JSON.
-    :param x_real_ip: Client IP forwarded by the proxy, masked to a /24 before storage.
+    :param x_real_ip: Client IP forwarded by the proxy; only its network is stored (see mask_client_ip).
     :return: A dict with the worker's validation code under the 'vcode' key.
     """
     req_info = await info.json()
@@ -610,7 +629,9 @@ async def add_answer(response: Response, info : Request, x_real_ip: str = Header
         v_code = generate_vcode()
         answers['v_code'] = v_code
         if x_real_ip is not None:
-            answers['X-Real-IP'] = '.'.join(x_real_ip.split('.')[:-1])+'.0/24'
+            masked_ip = mask_client_ip(x_real_ip)
+            if masked_ip is not None:
+                answers['X-Real-IP'] = masked_ip
         cursor.execute(
             """WITH incoming (hit_type_id, hit_id, answer, status, worker_id, assignment_id, project_id) AS (
                 VALUES (%s, %s, %s::json, %s, %s, %s, %s::integer)
