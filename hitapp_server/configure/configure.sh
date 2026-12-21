@@ -11,6 +11,10 @@ CONFIG_FILE="configs/online.yaml"
 while [[ $# -gt 0 ]]; do
     case $1 in
         -c|--config)
+            if [[ $# -lt 2 || -z "$2" ]]; then
+                echo "Error: $1 needs a config file, for example: $0 -c configs/online.yaml"
+                exit 1
+            fi
             CONFIG_FILE="$2"
             shift 2
             ;;

@@ -10,7 +10,7 @@ from fastapi import FastAPI,  Response, Request,  status, BackgroundTasks, Heade
 from fastapi.concurrency import run_in_threadpool
 from fastapi import Form
 from fastapi.staticfiles import StaticFiles
-from psycopg2.extras import RealDictCursor
+from psycopg2.extras import RealDictCursor, execute_values
 from psycopg2.pool import ThreadedConnectionPool
 import time,random
 import threading
@@ -31,7 +31,7 @@ from datetime import datetime
 import pandas as pd
 from fastapi import File, UploadFile
 from bs4 import BeautifulSoup
-from contextlib import asynccontextmanager, contextmanager, suppress
+from contextlib import contextmanager, suppress
 from typing import List
 
 app = FastAPI()
@@ -108,27 +108,25 @@ def acquire_db_slot():
 
 
 @contextmanager
-def db_cursor(slot_acquired=False, cursor_name=None):
+def db_cursor():
     """
     Check out a database connection from the pool and provide a cursor.
 
     Waits for a free connection (see acquire_db_slot) instead of failing when all are in use.
     Guards against a connection being returned to the pool in an aborted or
     idle-in-transaction state: on success the cursor is closed and the transaction committed, on any error the
-    transaction is rolled back, and the connection is always returned to the pool. The cursor is closed before
-    the transaction ends, because psycopg2 cannot close a server-side cursor after that.
+    transaction is rolled back, and the connection is always returned to the pool. Further cursors of the same
+    transaction, such as server-side cursors from cursor.connection.cursor(name=...), must be closed inside the
+    context, because psycopg2 cannot close a server-side cursor after the transaction ends.
+    Synchronous: async code uses run_in_db_thread.
 
-    :param slot_acquired: True when the caller already reserved a connection with acquire_db_slot().
-    :param cursor_name: Name for a server-side cursor, which fetches the rows of a large result in batches while
-        it is iterated; None for an ordinary cursor.
     :return: A psycopg2 cursor for use within the context.
     """
-    if not slot_acquired:
-        acquire_db_slot()
+    acquire_db_slot()
     try:
         connection = db_pool.getconn()
         try:
-            cursor = connection.cursor(name=cursor_name) if cursor_name else connection.cursor()
+            cursor = connection.cursor()
             try:
                 yield cursor
                 cursor.close()
@@ -146,17 +144,23 @@ def db_cursor(slot_acquired=False, cursor_name=None):
         _db_slots.release()
 
 
-@asynccontextmanager
-async def async_db_cursor():
+async def run_in_db_thread(work, *args):
     """
-    Async version of db_cursor for coroutines: waits for a free connection in a worker thread,
-    so the event loop keeps serving other requests meanwhile.
+    Run work(cursor, *args) with a cursor of one transaction (see db_cursor) in a worker thread.
 
-    :return: A psycopg2 cursor for use within the context.
+    The wait for a free connection, every statement, also one that waits for a lock, and the commit happen in the
+    worker thread, so the event loop keeps serving other requests meanwhile.
+
+    :param work: A function that takes a cursor and args.
+    :param args: Further arguments of work.
+    :return: What work returns.
     """
-    await run_in_threadpool(acquire_db_slot)
-    with db_cursor(slot_acquired=True) as cursor:
-        yield cursor
+    def run():
+        """Call work in one transaction."""
+        with db_cursor() as cursor:
+            return work(cursor, *args)
+
+    return await run_in_threadpool(run)
 
 
 CSRF_PROTECTED_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -277,32 +281,41 @@ async def create_project(response: Response,
         k = k.strip()
         if k:
             extra_columns[k] = v
-    async with async_db_cursor() as cursor:
-        hash_name = int(hashlib.sha256((project_name + uuid.uuid4().hex).encode('utf-8')).hexdigest(), 16) % 10**15
+    hash_name = int(hashlib.sha256((project_name + uuid.uuid4().hex).encode('utf-8')).hexdigest(), 16) % 10**15
 
-        out_file_path_html = f"{BASE_DIR}/static/projects/{hash_name}.html"
-        out_file_path_csv = f"{BASE_DIR}/static/projects/{hash_name}.csv"
+    out_file_path_html = f"{BASE_DIR}/static/projects/{hash_name}.html"
+    out_file_path_csv = f"{BASE_DIR}/static/projects/{hash_name}.csv"
 
-        #store html file
-        async with aiofiles.open(out_file_path_html, 'wb') as out_file:
-            content = await html_template.read()  # async read
-            await out_file.write(content)  # async write
+    #store html file
+    async with aiofiles.open(out_file_path_html, 'wb') as out_file:
+        content = await html_template.read()  # async read
+        await out_file.write(content)  # async write
 
-        # store csv file
-        async with aiofiles.open(out_file_path_csv, 'wb') as out_file:
-            content = await csv_variables.read()  # async read
-            await out_file.write(content)  # async write
+    # store csv file
+    async with aiofiles.open(out_file_path_csv, 'wb') as out_file:
+        content = await csv_variables.read()  # async read
+        await out_file.write(content)  # async write
 
-        cursor.execute("""INSERT INTO "Projects"(name, html_template_path, input_csv_path, n_assignment, status, platform) VALUES(%s, %s, %s, %s, %s, %s) RETURNING id""",
-                       (project_name, out_file_path_html, out_file_path_csv, num_assignment, "CREATING", platform))
+    project_id = await run_in_db_thread(insert_project, project_name, out_file_path_html, out_file_path_csv,
+                                        num_assignment, platform)
+    background_tasks.add_task(create_hits, project_id, hash_name, out_file_path_html, out_file_path_csv, platform,
+                              api_base, extra_columns)
+    #return {"message":f"done: {project_id}"}
+    res = RedirectResponse(f'../../project_status.html?id={project_id}')
+    res.status_code = status.HTTP_302_FOUND
+    return res
 
-        project_id = cursor.fetchone()['id']
-        background_tasks.add_task(create_hits, project_id, hash_name, out_file_path_html, out_file_path_csv, platform,
-                                  api_base, extra_columns)
-        #return {"message":f"done: {project_id}"}
-        res = RedirectResponse(f'../../project_status.html?id={project_id}')
-        res.status_code = status.HTTP_302_FOUND
-        return res
+
+def insert_project(cursor, project_name, html_template_path, input_csv_path, num_assignment, platform):
+    """
+    Insert a project in status CREATING (see create_project).
+
+    :param cursor: A cursor of the transaction (see run_in_db_thread).
+    :return: The id of the new project.
+    """
+    cursor.execute("""INSERT INTO "Projects"(name, html_template_path, input_csv_path, n_assignment, status, platform) VALUES(%s, %s, %s, %s, %s, %s) RETURNING id""",
+                   (project_name, html_template_path, input_csv_path, num_assignment, "CREATING", platform))
+    return cursor.fetchone()['id']
 
 
 def generate_hit_id(row):
@@ -438,13 +451,25 @@ async def create_hits(project_id, project_name, html_template, input_csv, platfo
     data_for_amt = {'csv': f'/api/{csv_path}',
             'html': f'/api/{html_path}'}
 
-    # persist the HITs and finalize the project in a single short DB transaction
-    async with async_db_cursor() as cursor:
-        for record in hit_records:
-            cursor.execute("""INSERT INTO "Hits"(project_id, inputs, hash_id) VALUES(%s, %s, %s)""",
-                           record)
-        cursor.execute("""UPDATE "Projects" SET  data_for_amt =%s, n_hits=%s, status=%s WHERE id =%s""",
-                       (json.dumps(data_for_amt), len(hit_urls), "CREATED", project_id))
+    # persist the HITs and finalize the project in one transaction, in a worker thread
+    await run_in_db_thread(store_hits, project_id, hit_records, data_for_amt)
+
+
+def store_hits(cursor, project_id, hit_records, data_for_amt):
+    """
+    Insert the HITs of project_id and mark the project CREATED with its download links (see create_hits).
+
+    The HITs are inserted in batches of 1000 rows per statement.
+
+    :param cursor: A cursor of the transaction (see run_in_db_thread).
+    :param project_id: The project.
+    :param hit_records: (project_id, inputs as JSON, hash_id) of each HIT.
+    :param data_for_amt: The download links of the admin pages.
+    """
+    execute_values(cursor, """INSERT INTO "Hits"(project_id, inputs, hash_id) VALUES %s""", hit_records,
+                   page_size=1000)
+    cursor.execute("""UPDATE "Projects" SET  data_for_amt =%s, n_hits=%s, status=%s WHERE id =%s""",
+                   (json.dumps(data_for_amt), len(hit_records), "CREATED", project_id))
 
 
 @app.get("/admin/projects")
@@ -566,16 +591,26 @@ async def create_ans_csv(project_id):
     rows, _ = await run_in_threadpool(write_answers_csv, project_id, f'{BASE_DIR}/{ans_path}')
     print(f"done writing {rows} answers to csv")
     
-    async with async_db_cursor() as cursor:
-        cursor.execute("""UPDATE "Projects" SET  answer_link =%s, answer_link_created_at=NOW() WHERE "id"=%s RETURNING answer_link_created_at """,
-                       (f'/api/{ans_path}', project_id))
-        if cursor.rowcount == 0:
-            print(f'No project with id={project_id}; nothing updated')
-        else:
-            db_now: datetime = cursor.fetchone()['answer_link_created_at']
-            print(f"[DB] answer_link_created_at = {db_now}")
+    db_now = await run_in_db_thread(store_answer_link, project_id, f'/api/{ans_path}')
+    if db_now is None:
+        print(f'No project with id={project_id}; nothing updated')
+    else:
+        print(f"[DB] answer_link_created_at = {db_now}")
     
     print("finished creating answer csv")
+
+
+def store_answer_link(cursor, project_id, link):
+    """
+    Store link as the answer download of project_id (see create_ans_csv).
+
+    :param cursor: A cursor of the transaction (see run_in_db_thread).
+    :return: The time the database stored the link, or None when there is no such project.
+    """
+    cursor.execute("""UPDATE "Projects" SET  answer_link =%s, answer_link_created_at=NOW() WHERE "id"=%s RETURNING answer_link_created_at """,
+                   (link, project_id))
+    row = cursor.fetchone()
+    return None if row is None else row['answer_link_created_at']
 
 
 # Columns of one answer export. Real HIT templates submit a few hundred fields at most; answers with many
@@ -628,50 +663,56 @@ def write_answers_csv(project_id, file_name):
 
     Two passes over the answers in id order, each with a server-side cursor: the first collects the column names
     in the order they first appear, the second writes the rows. Memory use therefore does not grow with the number
-    of answers. At most MAX_EXPORT_COLUMNS columns are written; further fields are left out and reported.
+    of answers. Both passes run in one read-only transaction that sees a single snapshot of the database, so an
+    answer stored during the export is in neither pass. At most MAX_EXPORT_COLUMNS columns are written; further
+    fields are left out, and the answers that had such fields are counted.
     Synchronous: call it with run_in_threadpool from async code.
 
     :param project_id: The project.
     :param file_name: The CSV file to write; it is replaced in one step (see write_csv_atomically).
-    :return: (number of answers written, number of fields left out).
+    :return: (number of answers written, number of answers with fields left out).
     """
     with db_cursor() as cursor:
+        # must be the first statement of the transaction
+        cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         cursor.execute("""SELECT inputs, hash_id FROM "Hits" where "project_id" = %s """, (project_id, ))
         hits = {hit['hash_id']: hit['inputs'] for hit in cursor.fetchall()}
-    print(f"Project {project_id} has {len(hits)} hits")
+        print(f"Project {project_id} has {len(hits)} hits")
 
-    columns = {}
-    left_out = set()
-    with db_cursor(cursor_name='answer_export_columns') as cursor:
-        cursor.execute(_ANSWERS_OF_PROJECT, (project_id, ))
-        for row in joined_answer_rows(cursor, hits):
-            for name in row:
-                if name in columns or name in left_out:
-                    continue
-                if len(columns) < MAX_EXPORT_COLUMNS:
-                    columns[name] = None
-                else:
-                    left_out.add(name)
-    if left_out:
-        print(f"Export of project {project_id}: {len(left_out)} fields beyond the first {MAX_EXPORT_COLUMNS} "
-              f"columns were left out")
+        columns = {}
+        answers_with_left_out = 0
+        with cursor.connection.cursor(name='answer_export_columns') as answers:
+            answers.execute(_ANSWERS_OF_PROJECT, (project_id, ))
+            for row in joined_answer_rows(answers, hits):
+                left_out = False
+                for name in row:
+                    if name in columns:
+                        continue
+                    if len(columns) < MAX_EXPORT_COLUMNS:
+                        columns[name] = None
+                    else:
+                        left_out = True
+                answers_with_left_out += left_out
+        if answers_with_left_out:
+            print(f"Export of project {project_id}: {answers_with_left_out} answers have fields beyond the first "
+                  f"{MAX_EXPORT_COLUMNS} columns; these fields were left out")
 
-    written = 0
+        written = 0
 
-    def write_rows(file):
-        """Write the header and one line per answer to file."""
-        nonlocal written
-        writer = csv.DictWriter(file, fieldnames=list(columns), restval="", extrasaction='ignore',
-                                lineterminator=os.linesep)
-        writer.writeheader()
-        with db_cursor(cursor_name='answer_export_rows') as cursor:
-            cursor.execute(_ANSWERS_OF_PROJECT, (project_id, ))
-            for row in joined_answer_rows(cursor, hits, report_skipped=True):
-                writer.writerow({name: export_cell(value) for name, value in row.items() if name in columns})
-                written += 1
+        def write_rows(file):
+            """Write the header and one line per answer to file."""
+            nonlocal written
+            writer = csv.DictWriter(file, fieldnames=list(columns), restval="", extrasaction='ignore',
+                                    lineterminator=os.linesep)
+            writer.writeheader()
+            with cursor.connection.cursor(name='answer_export_rows') as answers:
+                answers.execute(_ANSWERS_OF_PROJECT, (project_id, ))
+                for row in joined_answer_rows(answers, hits, report_skipped=True):
+                    writer.writerow({name: export_cell(value) for name, value in row.items() if name in columns})
+                    written += 1
 
-    write_csv_atomically(file_name, write_rows)
-    return written, len(left_out)
+        write_csv_atomically(file_name, write_rows)
+    return written, answers_with_left_out
 
 
 _FORMULA_PREFIXES = ('=', '+', '-', '@', '\t', '\r')
@@ -844,39 +885,52 @@ async def add_answer(project_id: int, info: Request, x_real_ip: str = Header(Non
     check_answer_fields(req_info)
     key_data, answers = json_formater(req_info, 'Answer.')
     ids = check_answer_ids(key_data, project_id)
-    async with async_db_cursor() as cursor:
-        # FOR SHARE keeps the HIT from being deleted until this answer is stored.
-        cursor.execute("""SELECT 1 FROM "Hits" WHERE project_id = %s AND hash_id = %s FOR SHARE""",
-                       (project_id, ids["HITId"]))
-        if cursor.fetchone() is None:
-            raise HTTPException(status_code=400, detail="This task is not part of the project.")
-        v_code = generate_vcode()
-        answers['v_code'] = v_code
-        if x_real_ip is not None:
-            masked_ip = mask_client_ip(x_real_ip)
-            if masked_ip is not None:
-                answers['X-Real-IP'] = masked_ip
-        cursor.execute(
-            """WITH incoming (hit_type_id, hit_id, answer, status, worker_id, assignment_id, project_id) AS (
-                VALUES (%s, %s, %s::json, %s, %s, %s, %s::integer)
-            )
-            INSERT INTO "Answers" ("HITTypeId", "HITId", "Answer", "AssignmentStatus", "WorkerId",
-                                   "AssignmentId", "ProjectId")
-            SELECT * FROM incoming
-            WHERE NOT EXISTS (
-                SELECT 1 FROM "Answers"
-                WHERE "ProjectId" = incoming.project_id
-                  AND "WorkerId" = incoming.worker_id
-                  AND "HITId" = incoming.hit_id
-            )
-            ON CONFLICT ("ProjectId", "WorkerId", "HITId") WHERE dedup_exempt = false DO NOTHING
-            RETURNING "Answer" ->> 'v_code' AS v_code""",
-            (ids["HITTypeId"], ids["HITId"], json.dumps(answers), "Submitted", ids["WorkerId"],
-             ids["AssignmentId"], project_id))
-        result = cursor.fetchone()
-    if result is None:
+    if x_real_ip is not None:
+        masked_ip = mask_client_ip(x_real_ip)
+        if masked_ip is not None:
+            answers['X-Real-IP'] = masked_ip
+    v_code = await run_in_db_thread(store_answer, project_id, ids, answers)
+    if v_code is None:
         raise HTTPException(status_code=409, detail="This worker already answered this HIT.")
-    return {'vcode': result['v_code']}
+    return {'vcode': v_code}
+
+
+def store_answer(cursor, project_id, ids, answers):
+    """
+    Store an answer to a HIT of project_id unless the worker already answered that HIT (see add_answer).
+
+    :param cursor: A cursor of the transaction (see run_in_db_thread).
+    :param project_id: The project from the URL.
+    :param ids: The checked identifiers of the answer (see check_answer_ids).
+    :param answers: The answer fields; a new validation code is added under 'v_code'.
+    :return: The validation code, or None when the worker already answered this HIT.
+    :raises HTTPException: 400 when the HIT is not part of the project.
+    """
+    # FOR SHARE keeps the HIT from being deleted until this answer is stored.
+    cursor.execute("""SELECT 1 FROM "Hits" WHERE project_id = %s AND hash_id = %s FOR SHARE""",
+                   (project_id, ids["HITId"]))
+    if cursor.fetchone() is None:
+        raise HTTPException(status_code=400, detail="This task is not part of the project.")
+    answers['v_code'] = generate_vcode()
+    cursor.execute(
+        """WITH incoming (hit_type_id, hit_id, answer, status, worker_id, assignment_id, project_id) AS (
+            VALUES (%s, %s, %s::json, %s, %s, %s, %s::integer)
+        )
+        INSERT INTO "Answers" ("HITTypeId", "HITId", "Answer", "AssignmentStatus", "WorkerId",
+                               "AssignmentId", "ProjectId")
+        SELECT * FROM incoming
+        WHERE NOT EXISTS (
+            SELECT 1 FROM "Answers"
+            WHERE "ProjectId" = incoming.project_id
+              AND "WorkerId" = incoming.worker_id
+              AND "HITId" = incoming.hit_id
+        )
+        ON CONFLICT ("ProjectId", "WorkerId", "HITId") WHERE dedup_exempt = false DO NOTHING
+        RETURNING "Answer" ->> 'v_code' AS v_code""",
+        (ids["HITTypeId"], ids["HITId"], json.dumps(answers), "Submitted", ids["WorkerId"],
+         ids["AssignmentId"], project_id))
+    result = cursor.fetchone()
+    return None if result is None else result['v_code']
 
 
 def json_formater(ajax_post, prefix=""):
