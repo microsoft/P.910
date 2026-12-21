@@ -817,7 +817,8 @@ def check_answer_fields(fields):
     :param fields: The parsed request body: a list of {"name": ..., "value": ...} objects, as jQuery's
         serializeArray makes them.
     :raises HTTPException: 400 when fields is not such a list or a value is not a string, finite number, boolean or
-        null; 413 when there are more than MAX_ANSWER_FIELDS fields or a name or value is too long.
+        null, or a name or text value has a character the database cannot store (see is_storable_text); 413 when
+        there are more than MAX_ANSWER_FIELDS fields or a name or value is too long.
     """
     if not isinstance(fields, list):
         raise HTTPException(status_code=400, detail="The answer must be a list of form fields.")
@@ -838,6 +839,27 @@ def check_answer_fields(fields):
         if isinstance(value, str) and len(value) > MAX_FIELD_VALUE_LENGTH:
             raise HTTPException(status_code=413,
                                 detail=f"Answer values can have at most {MAX_FIELD_VALUE_LENGTH} characters.")
+        if not is_storable_text(field["name"]) or (isinstance(value, str) and not is_storable_text(value)):
+            raise HTTPException(status_code=400,
+                                detail="Answer fields cannot contain NUL characters or unpaired surrogates.")
+
+
+def is_storable_text(text):
+    """
+    Tell whether PostgreSQL can store text: it has no NUL character and no unpaired UTF-16 surrogate.
+
+    Python's JSON parser accepts both as \\u0000 and \\ud800 escapes.
+
+    :param text: A string from the parsed request body.
+    :return: True when the text can be stored.
+    """
+    if "\x00" in text:
+        return False
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def check_answer_ids(key_data, project_id):

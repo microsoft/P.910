@@ -173,35 +173,45 @@ else
             
             echo "Processing download: $key"
             
-            URL=$(yq -r ".download[\"$key\"].url" "$CONFIG_FILE")
-            TARGET_PATH=$(yq -r ".download[\"$key\"].target" "$CONFIG_FILE")
-            
-            # Construct full target path
-            TARGET="$BASE_PATH/$TARGET_PATH"
-            
+            # Same keys as configure.py: location is the URL, write_to one path or a list of paths
+            URL=$(yq -r ".download[\"$key\"].location" "$CONFIG_FILE")
+            TARGET_PATHS=$(yq -r ".download[\"$key\"].write_to | if type == \"array\" then .[] else . end" \
+                "$CONFIG_FILE")
+            if [ "$URL" = "null" ] || [ -z "$URL" ] || [ "$TARGET_PATHS" = "null" ] || [ -z "$TARGET_PATHS" ]; then
+                echo "  Error: download '$key' needs location (the URL) and write_to (one path or a list)"
+                exit 1
+            fi
             echo "  URL: $URL"
-            echo "  Target: $TARGET"
             
-            # Create target directory
-            TARGET_DIR=$(dirname "$TARGET")
-            mkdir -p "$TARGET_DIR"
-            
-            # Download file
-            if command -v curl &> /dev/null; then
-                DOWNLOAD=(curl -L -f -o "$TARGET" "$URL")
-            elif command -v wget &> /dev/null; then
-                DOWNLOAD=(wget -O "$TARGET" "$URL")
-            else
-                echo "  Error: Neither curl nor wget is installed"
-                exit 1
-            fi
-            
-            if "${DOWNLOAD[@]}"; then
-                echo "  ✓ Download complete"
-            else
-                echo "  ✗ Download failed"
-                exit 1
-            fi
+            FIRST_TARGET=""
+            while IFS= read -r target_path; do
+                TARGET="$BASE_PATH/$target_path"
+                echo "  Target: $TARGET"
+                mkdir -p "$(dirname "$TARGET")"
+                
+                if [ -n "$FIRST_TARGET" ]; then
+                    [ "$FIRST_TARGET" -ef "$TARGET" ] || cp "$FIRST_TARGET" "$TARGET"
+                    continue
+                fi
+                
+                # Download file
+                if command -v curl &> /dev/null; then
+                    DOWNLOAD=(curl -L -f -o "$TARGET" "$URL")
+                elif command -v wget &> /dev/null; then
+                    DOWNLOAD=(wget -O "$TARGET" "$URL")
+                else
+                    echo "  Error: Neither curl nor wget is installed"
+                    exit 1
+                fi
+                
+                if "${DOWNLOAD[@]}"; then
+                    echo "  ✓ Download complete"
+                else
+                    echo "  ✗ Download failed"
+                    exit 1
+                fi
+                FIRST_TARGET="$TARGET"
+            done <<< "$TARGET_PATHS"
             
         done <<< "$DOWNLOAD_KEYS"
     fi

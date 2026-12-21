@@ -39,3 +39,10 @@ Each entry under `convert` describes one file:
 | `write_to` | Optional output file. Without it, a file ending in `.template` is written without that ending. |
 | `is_template` | `true` when `location` is a `.template` file. |
 | `substitutions` | Placeholder names and their values. `JQUERY_JS: ../assets/jquery.min.js` replaces `<<JQUERY_JS>>`. |
+
+Each entry under `download` describes one file to download; `configure.sh` and `configure.py` read the same keys:
+
+| Key | Meaning |
+|---|---|
+| `location` | URL of the file. |
+| `write_to` | List of paths, relative to `common.base_path`, that the file is written to. |
