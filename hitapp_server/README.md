@@ -72,15 +72,17 @@ Run these steps on the VM.
 	Create this file before the first start. If it does not exist, Docker creates a folder with its name and every admin page fails.
 
 5. Put the TLS certificate on the VM as `/etc/cert/hitapp.pem`: one PEM file with the certificate chain and its private key.
-	The `frontend` container mounts `/etc/cert` read-only. To use another file name, change `ssl_certificate` and
-	`ssl_certificate_key` in `front-end/nginx.conf`.
+	Make it readable only by root, because it contains the private key: `sudo chmod 600 /etc/cert/hitapp.pem`. nginx reads
+	it as root when it starts. The `frontend` container mounts `/etc/cert` read-only. To use another file name, change
+	`ssl_certificate` and `ssl_certificate_key` in `front-end/nginx.conf`.
 
 	For a quick test without a real certificate, you can create a self-signed one:
 
 	```bash
-	sudo mkdir -p /etc/cert
+	sudo mkdir -m 700 -p /etc/cert
 	openssl req -x509 -nodes -newkey rsa:2048 -days 30 -subj "/CN=localhost" -keyout key.pem -out cert.pem
 	cat cert.pem key.pem | sudo tee /etc/cert/hitapp.pem > /dev/null
+	sudo chmod 600 /etc/cert/hitapp.pem
 	rm cert.pem key.pem
 	```
 
