@@ -109,7 +109,7 @@ No host name is written in the code. These are the values tied to an installatio
 | Ports | `ports` of `frontend` in `docker-compose.yml`: 80 and 443 | Optional. |
 | Largest upload | `client_max_body_size 20M` in `front-end/nginx.conf` | Optional. Raise it for larger templates or CSV files. |
 | Backup retention | `-mtime +30` in `backup_database.sh` (30 days) | Optional. |
-| jQuery and Bootstrap | Versions and URLs in `download_assets.sh` and, for the AMT and Prolific pages, `configure/configs/online.yaml` | Optional. |
+| jQuery and Bootstrap | Versions and URLs in `download_assets.sh` and, for the AMT page, `configure/configs/online.yaml` | Optional. |
 
 ## HIT page security policy
 
@@ -217,8 +217,6 @@ Changes that affect existing installations:
 * Admin requests go to `/api/admin/...` and need the admin login; HIT pages, answers and the verification page stay public.
 * HIT pages get a Content-Security-Policy. The default (`HIT_CSP=relaxed`) keeps existing HIT pages and templates working; see
 	[HIT page security policy](#hit-page-security-policy).
-* The Prolific description page is now generated from `api/res/prolific_description.html.template`; run the configure step
-	(step 3 of [Set up a new server](#set-up-a-new-server)) after updating.
 * HIT pages of new projects show a cookie and browser storage notice; see
 	[Cookie and browser storage notice](#cookie-and-browser-storage-notice).
 * The offline configuration (`docker-compose-offline.yml`, `configure/configs/offline.yaml`) was removed.

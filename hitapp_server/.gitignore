@@ -16,7 +16,6 @@ static/rec/*
 # generated from the *.template files by configure/setup_ubuntu.sh
 api/res/frame_template.html
 api/res/HIT_app_rand_assignment.html
-api/res/prolific_description.html
 front-end/html/create_project.html
 front-end/html/index.html
 front-end/html/project_status.html

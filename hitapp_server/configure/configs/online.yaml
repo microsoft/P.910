@@ -18,15 +18,6 @@ convert:
       BOOTSTRAP_CSS: https://maxcdn.bootstrapcdn.com/bootstrap/3.3.7/css/bootstrap.min.css
       BOOTSTRAP_JS: https://maxcdn.bootstrapcdn.com/bootstrap/3.3.7/js/bootstrap.min.js
 
-  # Prolific study description page, published like the AMT page, so it also uses absolute URLs.
-  api-prolific_description:
-    location: api/res/prolific_description.html.template
-    is_template: true
-    substitutions:
-      JQUERY_JS: https://ajax.googleapis.com/ajax/libs/jquery/3.2.1/jquery.min.js
-      BOOTSTRAP_CSS: https://maxcdn.bootstrapcdn.com/bootstrap/3.3.7/css/bootstrap.min.css
-      BOOTSTRAP_JS: https://maxcdn.bootstrapcdn.com/bootstrap/3.3.7/js/bootstrap.min.js
-
   frontend-create_project:
     location: front-end/html/create_project.html.template
     is_template: true

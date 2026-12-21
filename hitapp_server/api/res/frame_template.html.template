@@ -136,15 +136,12 @@ function isAssignmentEligible(){
     hit_id = $("input[name=HITId]").val();
     worker_id = $("input[name=WorkerId]").val();
     project_id = $("input[name=ProjectId]").val();
-    assignment_id = $("input[name=AssignmentId]").val();
     $.ajax({
         url: '../../projects/' + project_id + '/answer_exists',
         type: 'get',
-        data: {hit_id: hit_id, worker_id: worker_id, assignment_id: assignment_id},
+        data: {hit_id: hit_id, worker_id: worker_id},
         success: function(data){
-            // An answer from this same assignment means the page was reloaded after submitting (for example
-            // because the response was lost): let the worker submit again; the server keeps the original code.
-            if (data && data.answered && !data.same_assignment){
+            if (data && data.answered){
                 hide_hit();
             }
         },
@@ -226,7 +223,12 @@ $(function() {
                       window.location.href = "../../../v/verification.html?vcode="+data["vcode"];
 
              },
-
+            error: function(xhr) {
+                // The server accepts only one answer per worker and HIT.
+                if (xhr.status === 409) {
+                    hide_hit();
+                }
+            },
         });
 
     });

@@ -487,41 +487,29 @@ def get_random_hit(request: Request, id: int, worker_id: str = None):
             return {"message": "No available HITs for this worker."}
 
 
-# Assignment ids that are placeholders, not a real assignment (random_hit links, pages opened without one).
-_PLACEHOLDER_ASSIGNMENT_IDS = frozenset({'', 'not_set', 'to_be_set', '{0}', '%7b0%7d'})
-
-
 @app.get("/projects/{id}/answer_exists")
-def answer_exists(id: int, hit_id: str, worker_id: str = None, assignment_id: str = None):
+def answer_exists(id: int, hit_id: str, worker_id: str = None):
     """
     Check whether an answer already exists for a given HIT and worker within a project.
 
     Server-side replacement for the client localStorage duplicate check: a worker who has
-    already submitted an answer for this HIT must not be allowed to answer it again. A stored
-    answer from the same real assignment is a retry of that assignment (for example after the
-    response to the submission was lost), so the page may be submitted again; add_answer then
-    keeps the original validation code.
+    already submitted an answer for this HIT must not be allowed to answer it again.
 
     :param id: The project id.
     :param hit_id: The HIT identifier (matches "Answers"."HITId" / "Hits".hash_id).
     :param worker_id: The worker identifier (Prolific PID or local worker id).
-    :param assignment_id: The assignment id shown on the page, if any.
-    :return: A dict with "answered" (bool), "count" (number of matching answers) and
-        "same_assignment" (bool, a matching answer has this real assignment id).
+    :return: A dict with "answered" (bool) and "count" (number of matching answers).
     """
     if worker_id is None or worker_id == "":
-        return {"answered": False, "count": 0, "same_assignment": False}
-    if assignment_id is not None and assignment_id.lower() in _PLACEHOLDER_ASSIGNMENT_IDS:
-        assignment_id = None
+        return {"answered": False, "count": 0}
     with db_cursor() as cursor:
         cursor.execute(
-            """SELECT COUNT(*) as count, COALESCE(BOOL_OR("AssignmentId" = %s), false) AS same_assignment
-               FROM "Answers"
+            """SELECT COUNT(*) as count FROM "Answers"
                WHERE "ProjectId" = %s AND "HITId" = %s AND "WorkerId" = %s""",
-            (assignment_id, id, hit_id, worker_id))
+            (id, hit_id, worker_id))
         result = cursor.fetchone()
         count = result['count']
-        return {"answered": count > 0, "count": count, "same_assignment": bool(result['same_assignment'])}
+        return {"answered": count > 0, "count": count}
 
 
 @app.post("/admin/projects/{id}/answers/download")
@@ -622,13 +610,12 @@ def get_amt_data(request: Request, response: Response, id: int):
 @app.post("/answers/{project_id}")
 async def add_answer(response: Response, info : Request, x_real_ip: str = Header(None, alias='X-Real-IP')):
     """
-    Store a submitted answer, deduplicating on (ProjectId, WorkerId, HITId).
+    Store a submitted answer; a worker answers a HIT only once.
 
-    On the first submission the row is inserted with a freshly generated validation code. If the
-    same worker re-submits the same HIT (unique conflict), the stored answer is overwritten with the
-    new submission, but the original validation code is preserved and returned, so a worker who is
-    re-served a HIT always receives the same code. The operation is a single atomic UPSERT, which is
-    race-safe against concurrent duplicate submissions.
+    The first submission is inserted with a freshly generated validation code. A second submission
+    from the same worker for the same HIT hits the unique index on (ProjectId, WorkerId, HITId), is
+    not stored and gets 409; the first answer is kept. The insert is atomic, so this also holds for
+    concurrent submissions.
 
     :param response: FastAPI response object.
     :param info: Incoming request carrying the answer payload as JSON.
@@ -645,17 +632,13 @@ async def add_answer(response: Response, info : Request, x_real_ip: str = Header
         cursor.execute(
             """INSERT INTO "Answers"("HITTypeId", "HITId", "Answer", "AssignmentStatus", "WorkerId",
             "AssignmentId", "ProjectId") VALUES (%s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT ("ProjectId", "WorkerId", "HITId") WHERE dedup_exempt = false DO UPDATE SET
-                "Answer" = jsonb_set(EXCLUDED."Answer"::jsonb, '{v_code}',
-                    COALESCE("Answers"."Answer"::jsonb -> 'v_code', EXCLUDED."Answer"::jsonb -> 'v_code'))::json,
-                "AssignmentId" = EXCLUDED."AssignmentId",
-                "AssignmentStatus" = EXCLUDED."AssignmentStatus",
-                "HITTypeId" = EXCLUDED."HITTypeId",
-                "SubmitTime" = now()
+            ON CONFLICT ("ProjectId", "WorkerId", "HITId") WHERE dedup_exempt = false DO NOTHING
             RETURNING "Answer" ->> 'v_code' AS v_code""",
             (key_data["HITTypeId"], key_data["HITId"], json.dumps(answers), "Submitted", key_data["WorkerId"],
              key_data["AssignmentId"], key_data["ProjectId"]))
         result = cursor.fetchone()
+    if result is None:
+        raise HTTPException(status_code=409, detail="This worker already answered this HIT.")
     return {'vcode': result['v_code']}
 
 
