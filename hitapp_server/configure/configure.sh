@@ -107,9 +107,13 @@ else
         echo "  Creating directory: $TARGET_DIR"
         mkdir -p "$TARGET_DIR"
         
-        # Copy source to target
-        echo "  Copying $SOURCE -> $TARGET"
-        cp "$SOURCE" "$TARGET"
+        # Copy source to target; an in-place conversion (target is the source file) only applies the substitutions
+        if [ "$SOURCE" -ef "$TARGET" ]; then
+            echo "  Converting $SOURCE in place"
+        else
+            echo "  Copying $SOURCE -> $TARGET"
+            cp "$SOURCE" "$TARGET"
+        fi
         
         # Check if substitutions exist
         HAS_SUBST=$(yq -r ".convert[\"$key\"].substitutions | if . then \"yes\" else \"no\" end" "$CONFIG_FILE")
