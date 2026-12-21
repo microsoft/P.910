@@ -122,6 +122,9 @@ nginx sends a Content-Security-Policy header with every HIT page. `HIT_CSP` in `
 | `relaxed` (default) | `front-end/hit-csp-relaxed.conf` | Any HIT template. Scripts are not restricted; framing the HIT pages, plugins and changing the base URL are blocked. The templates in `../src/template` need this policy. |
 | `strict` | `front-end/hit-csp-strict.conf` | Every `<script>` tag of your HIT template has `nonce="csp_nonce_token"`, no script is loaded from a CDN and there are no inline event handlers such as `onclick="..."`. Scripts then run only from this server or with the nonce that nginx writes into each page, which limits the damage of injected markup. |
 
+Only the template's own `csp_nonce_token` markers get the nonce. When the HIT pages are created, the server changes the
+marker in CSV values and key/value pairs to `csp-nonce-token`, so injected markup cannot use it.
+
 The policy applies to existing HIT pages too, so switch to `strict` only when all projects that are still running use such
 templates. After changing `HIT_CSP`, apply it with:
 

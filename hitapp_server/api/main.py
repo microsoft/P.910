@@ -285,6 +285,9 @@ def generate_hit_id(row):
 
 
 _UPLOADED_TEMPLATE_VAR = re.compile(r'\$\{([^${}]*)\}')
+# nginx replaces this marker with the per-request nonce of HIT_CSP=strict (front-end/nginx.conf).
+_CSP_NONCE_MARKER = 'csp_nonce_token'
+_CSP_NONCE_DEFUSED = 'csp-nonce-token'
 
 
 def get_customized_html(template_text, row):
@@ -297,6 +300,9 @@ def get_customized_html(template_text, row):
     whose key is not provided renders as empty, matching the previous behaviour for
     undefined variables.
 
+    Only the template's own csp_nonce_token markers are kept. A marker that a substituted value contains or
+    forms with its neighbours becomes csp-nonce-token, so injected markup never gets the HIT_CSP=strict nonce.
+
     :param template_text: The raw uploaded HIT template text.
     :param row: Dict of substitution values (CSV columns merged with key/value pairs).
     :return: The template text with ${key} placeholders replaced.
@@ -306,7 +312,10 @@ def get_customized_html(template_text, row):
         key = match.group(1).strip()
         value = row.get(key)
         return str(value) if value is not None else ''
-    return _UPLOADED_TEMPLATE_VAR.sub(repl, template_text)
+    # The marker has no prefix that is also its suffix, so no new marker can span the ones kept between the parts.
+    parts = template_text.split(_CSP_NONCE_MARKER)
+    return _CSP_NONCE_MARKER.join(
+        _UPLOADED_TEMPLATE_VAR.sub(repl, part).replace(_CSP_NONCE_MARKER, _CSP_NONCE_DEFUSED) for part in parts)
 
 
 def get_script_hashes(html_content, script_ids):
@@ -442,6 +451,10 @@ def get_random_hit(request: Request, id: int, worker_id: str = None):
 
     worker_id defaults to the w_id cookie; when known, HITs this worker already answered are skipped.
     Return a message instead when the project does not exist or no HIT is available.
+
+    The n_assignment limit is best effort: no HIT is reserved, so workers who open this link before anyone
+    answers can be sent to the same HIT, and add_answer accepts each of their answers. The number of places
+    on the crowdsourcing platform limits how many workers take part.
     """
     #set_base_url(request.headers['referer'])
     if worker_id is None:
@@ -583,6 +596,8 @@ def write_dict_as_csv(dic_to_write, file_name, header=True):
     """
     Write dict rows to file_name as CSV, with empty strings for missing values and escaped formulas.
 
+    The rows go to a temporary file in the same folder, which then replaces file_name in one step, so a
+    download or an overlapping export of the same file never sees a partly written file.
     Synchronous and CPU-bound for large exports: call it with run_in_threadpool from async code.
     """
     df = pd.DataFrame(dic_to_write)
@@ -590,7 +605,13 @@ def write_dict_as_csv(dic_to_write, file_name, header=True):
     
     for col in df.columns:
         df[col] = df[col].map(escape_csv_formula)
-    df.to_csv(file_name, index=False, header=header)
+    tmp_name = f'{file_name}.{uuid.uuid4().hex}.tmp'
+    try:
+        df.to_csv(tmp_name, index=False, header=header)
+        os.replace(tmp_name, file_name)
+    finally:
+        if os.path.exists(tmp_name):
+            os.remove(tmp_name)
 
 
 @app.get("/admin/projects/{id}/answers/count")
