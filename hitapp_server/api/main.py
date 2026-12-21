@@ -31,7 +31,7 @@ from datetime import datetime
 import pandas as pd
 from fastapi import File, UploadFile
 from bs4 import BeautifulSoup
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 from typing import List
 
 app = FastAPI()
@@ -40,11 +40,32 @@ app = FastAPI()
 BASE_DIR = Path(__file__).resolve().parent
 app.mount("/static", StaticFiles(directory=Path(BASE_DIR, "static")), name="static")
 
-BASE_URL = None
-
 DB_POOL_MAX_CONNECTIONS = 10
 # How long a request waits for a free database connection before it gets HTTP 503.
 DB_POOL_WAIT_SECONDS = 10
+# PostgreSQL cancels a statement that runs longer, so one slow query cannot hold a connection indefinitely.
+DB_STATEMENT_TIMEOUT_MS = 30000
+
+
+def read_public_base_url(value):
+    """
+    Validate the PUBLIC_BASE_URL setting.
+
+    :param value: The setting, for example 'https://study.example.org', or an empty string when it is not set.
+    :return: The URL without a trailing slash, or '' when the setting is empty.
+    :raises RuntimeError: When the value is not an http(s) URL with a host name and without a path, query or fragment.
+    """
+    value = (value or '').strip().rstrip('/')
+    if not value:
+        return ''
+    parsed = urlparse(value)
+    if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.path or parsed.query or parsed.fragment:
+        raise RuntimeError(f"PUBLIC_BASE_URL must look like https://study.example.org, not {value!r}")
+    return value
+
+
+# Public address of the server; HIT URLs of new projects start with it. See README.md, "Settings for your installation".
+PUBLIC_BASE_URL = read_public_base_url(os.environ.get('PUBLIC_BASE_URL'))
 
 while True:
     try:
@@ -60,7 +81,8 @@ while True:
                                 dbname=os.environ['APP_DB_NAME'],
                                 user=os.environ['APP_DB_USER'],
                                 password=os.environ['APP_DB_PASS'],
-                                cursor_factory=RealDictCursor)
+                                cursor_factory=RealDictCursor,
+                                options=f'-c statement_timeout={DB_STATEMENT_TIMEOUT_MS}')
 
         print('connected to database')
         break
@@ -86,16 +108,19 @@ def acquire_db_slot():
 
 
 @contextmanager
-def db_cursor(slot_acquired=False):
+def db_cursor(slot_acquired=False, cursor_name=None):
     """
     Check out a database connection from the pool and provide a cursor.
 
     Waits for a free connection (see acquire_db_slot) instead of failing when all are in use.
     Guards against a connection being returned to the pool in an aborted or
-    idle-in-transaction state: on success the transaction is committed, on any error it is
-    rolled back, and the connection is always returned to the pool.
+    idle-in-transaction state: on success the cursor is closed and the transaction committed, on any error the
+    transaction is rolled back, and the connection is always returned to the pool. The cursor is closed before
+    the transaction ends, because psycopg2 cannot close a server-side cursor after that.
 
     :param slot_acquired: True when the caller already reserved a connection with acquire_db_slot().
+    :param cursor_name: Name for a server-side cursor, which fetches the rows of a large result in batches while
+        it is iterated; None for an ordinary cursor.
     :return: A psycopg2 cursor for use within the context.
     """
     if not slot_acquired:
@@ -103,15 +128,18 @@ def db_cursor(slot_acquired=False):
     try:
         connection = db_pool.getconn()
         try:
-            cursor = connection.cursor()
+            cursor = connection.cursor(name=cursor_name) if cursor_name else connection.cursor()
             try:
                 yield cursor
+                cursor.close()
                 connection.commit()
             except Exception:
+                if not cursor.closed:
+                    # Keep the original error even if closing the cursor fails too.
+                    with suppress(Exception):
+                        cursor.close()
                 connection.rollback()
                 raise
-            finally:
-                cursor.close()
         finally:
             db_pool.putconn(connection)
     finally:
@@ -195,23 +223,22 @@ def version():
     return {'version': '0.1'}
 
 
-def set_base_url(url):
-    """Initialize global BASE_URL from a recognized frontend page URL, once."""
-    global BASE_URL
-    if BASE_URL is not None:
-        return
-    url = url.split('?')[0]
-    possible_entries = ['/create_project.html',
-                       '/index.html',
-                       '/project_status.html',
-                       '/verification.html']
-    for st in possible_entries:
-        if st in url:
-            BASE_URL = url.replace(st, '/api')
-            print("+++++++++++++++++++++")
-            print(f"####### BASE URL:{BASE_URL}")
-            print("-----------------------")
-            return
+def public_api_base(request):
+    """
+    Return the absolute URL of the API, for links that are used outside this server such as HIT URLs.
+
+    Uses PUBLIC_BASE_URL when it is set. Otherwise uses the scheme and host of this admin request, which nginx
+    forwards in X-Forwarded-Proto and X-Forwarded-Host; the Referer header is never used.
+
+    :param request: The admin request, for example the one that creates a project.
+    :return: For example 'https://study.example.org/api'.
+    """
+    if PUBLIC_BASE_URL:
+        return f'{PUBLIC_BASE_URL}/api'
+    scheme = request.headers.get('x-forwarded-proto') or request.url.scheme
+    host = request.headers.get('x-forwarded-host') or request.headers.get('host')
+    return f'{scheme}://{host}/api'
+
 
 @app.post("/upload-test")
 async def upload_test(request: Request) -> Response:
@@ -243,7 +270,7 @@ async def create_project(response: Response,
     num_assignment caps the answers per HIT served by random_hit; platform selects the HIT URL
     format and the publishing page ('PL' for Prolific).
     """
-    set_base_url(request.headers['referer'])
+    api_base = public_api_base(request)
     # extra key/value pairs from the UI, applied to every HIT like constant CSV columns
     extra_columns = {}
     for k, v in zip(kv_key, kv_value):
@@ -270,9 +297,9 @@ async def create_project(response: Response,
                        (project_name, out_file_path_html, out_file_path_csv, num_assignment, "CREATING", platform))
 
         project_id = cursor.fetchone()['id']
-        background_tasks.add_task(create_hits, project_id, hash_name, out_file_path_html, out_file_path_csv, platform, extra_columns)
+        background_tasks.add_task(create_hits, project_id, hash_name, out_file_path_html, out_file_path_csv, platform,
+                                  api_base, extra_columns)
         #return {"message":f"done: {project_id}"}
-        #res = RedirectResponse(f'{BASE_URL}/static/html/project_status.html?id={project_id}')
         res = RedirectResponse(f'../../project_status.html?id={project_id}')
         res.status_code = status.HTTP_302_FOUND
         return res
@@ -340,14 +367,15 @@ def get_script_hashes(html_content, script_ids):
     return digests
 
 
-async def create_hits(project_id, project_name, html_template, input_csv, platform, extra_columns=None):
+async def create_hits(project_id, project_name, html_template, input_csv, platform, api_base, extra_columns=None):
     """
     Write task HTML and publishing files from html_template and input_csv paths.
 
     Runs in the background. Render one HIT page per CSV row (extra_columns override CSV columns of
     the same name), store the HITs under project_id with project_name as their type ID, and mark the
-    project CREATED. For platform 'PL' (Prolific) the URL list has no header row and the Prolific
-    description page is published.
+    project CREATED. The HIT URLs start with api_base (see public_api_base); the download links stored
+    for the admin pages are relative. For platform 'PL' (Prolific) the URL list has no header row and the
+    Prolific description page is published.
     """
     ids =["js_part1", "js_part2", "js_part3"]
     print('start background task')
@@ -393,7 +421,7 @@ async def create_hits(project_id, project_name, html_template, input_csv, platfo
             tmp_row = row.copy()
             tmp_row['hit_type_id'] = project_name
             inputs = {f"Input.{key}": val for key, val in tmp_row.items()}
-            url = f'{BASE_URL}/static/hits/{hit_id}.html?{postfix}'
+            url = f'{api_base}/static/hits/{hit_id}.html?{postfix}'
             hit_urls.append({'url': url})
             hit_records.append((project_id, json.dumps(inputs), hit_id))
     csv_path = f'static/downloads/data_{project_name}.csv'
@@ -406,8 +434,9 @@ async def create_hits(project_id, project_name, html_template, input_csv, platfo
     else:
         copyfile(f'{BASE_DIR}/res/HIT_app_rand_assignment.html', f'{BASE_DIR}/{html_path}')
 
-    data_for_amt = {'csv': f'{BASE_URL}/{csv_path}',
-            'html': f'{BASE_URL}/{html_path}'}
+    # Relative to the server, so the admin pages link them under whatever host name they are opened with.
+    data_for_amt = {'csv': f'/api/{csv_path}',
+            'html': f'/api/{html_path}'}
 
     # persist the HITs and finalize the project in a single short DB transaction
     async with async_db_cursor() as cursor:
@@ -421,7 +450,6 @@ async def create_hits(project_id, project_name, html_template, input_csv, platfo
 @app.get("/admin/projects")
 def list_project(request: Request, skip: int = 0, limit: int = 20):
     """Return newest-first projects with skip/limit pagination, without stored file paths."""
-    set_base_url(request.headers['referer'])
     projects = []
     with db_cursor() as cursor:
         cursor.execute("""SELECT * FROM "Projects" order by created_at DESC LIMIT %s OFFSET %s""", (limit, skip))
@@ -434,8 +462,7 @@ def list_project(request: Request, skip: int = 0, limit: int = 20):
 
 @app.get("/admin/projects/{id}")
 def get_project(request: Request, id: int):
-    """Return the project record for id without stored file paths; infer base URL from request."""
-    set_base_url(request.headers['referer'])
+    """Return the project record for id without stored file paths."""
     with db_cursor() as cursor:
         cursor.execute("""SELECT * FROM "Projects" where id =%s """, (str(id), ))
         project = cursor.fetchone()
@@ -455,8 +482,10 @@ def get_random_hit(request: Request, id: int, worker_id: str = None):
     The n_assignment limit is best effort: no HIT is reserved, so workers who open this link before anyone
     answers can be sent to the same HIT, and add_answer accepts each of their answers. The number of places
     on the crowdsourcing platform limits how many workers take part.
+
+    Only answers stored for this project count. They are counted once per project in one grouped query, which the
+    "Answers_project_hit_worker_idx" index serves, instead of once per HIT.
     """
-    #set_base_url(request.headers['referer'])
     if worker_id is None:
         worker_id = request.cookies.get('w_id')
     wid = ""
@@ -467,26 +496,26 @@ def get_random_hit(request: Request, id: int, worker_id: str = None):
         if not project_exists:
             return {"message": "Project not found."}
         
+        skip_answered = ""
         if worker_id:
             wid = "&user_id="+worker_id
-            cursor.execute("""SELECT "Hits".hash_id FROM "Hits" 
-                                LEFT JOIN "Answers" ON "Hits".hash_id = "Answers"."HITId" 
-                                AND "Answers"."WorkerId" = %s 
-                                WHERE "Hits".project_id = %s 
-                                AND "Answers".id IS NULL 
-                                AND (SELECT COUNT(*) FROM "Answers" WHERE "Answers"."HITId" = "Hits".hash_id) < 
-                                    (SELECT n_assignment FROM "Projects" WHERE id = %s)
-                                ORDER BY RANDOM() LIMIT 1""", (worker_id, id, id))
-        else:
-            cursor.execute("""SELECT "Hits".hash_id FROM "Hits" 
-                                WHERE "Hits".project_id = %s 
-                                AND (SELECT COUNT(*) FROM "Answers" WHERE "Answers"."HITId" = "Hits".hash_id) < 
-                                    (SELECT n_assignment FROM "Projects" WHERE id = %s)
-                                ORDER BY RANDOM() LIMIT 1""", (id, id))
+            skip_answered = """AND NOT EXISTS (
+                                    SELECT 1 FROM "Answers" AS mine
+                                    WHERE mine."ProjectId" = %(project_id)s AND mine."HITId" = h.hash_id
+                                      AND mine."WorkerId" = %(worker_id)s)"""
+        cursor.execute(f"""SELECT h.hash_id FROM "Hits" AS h
+                            LEFT JOIN (SELECT "HITId", COUNT(*) AS answers FROM "Answers"
+                                       WHERE "ProjectId" = %(project_id)s
+                                       GROUP BY "HITId") AS counted ON counted."HITId" = h.hash_id
+                            WHERE h.project_id = %(project_id)s
+                              AND COALESCE(counted.answers, 0) <
+                                  (SELECT n_assignment FROM "Projects" WHERE id = %(project_id)s)
+                              {skip_answered}
+                            ORDER BY RANDOM() LIMIT 1""", {'project_id': id, 'worker_id': worker_id})
         
         hit = cursor.fetchone()
         if hit:
-            # Relative to /api/projects/{id}/random_hit, so it also works before an admin page sets BASE_URL.
+            # Relative to /api/projects/{id}/random_hit, so the redirect stays on the host the worker opened.
             hit_url = f'../../static/hits/{hit["hash_id"]}.html?'+'assignmentId={0}&campaign_id=hit_app_server'+wid
             return RedirectResponse(hit_url)
         else:
@@ -521,7 +550,6 @@ def answer_exists(id: int, hit_id: str, worker_id: str = None):
 @app.post("/admin/projects/{id}/answers/download")
 def get_project_results(request: Request, id:int, background_tasks: BackgroundTasks):
     """Queue answer-CSV export for project id via background_tasks; return the request time."""
-    set_base_url(request.headers['referer'])
     request_time = datetime.now()
     print(f"Download requested for project {id} at {request_time}")
     background_tasks.add_task(create_ans_csv, id)
@@ -529,39 +557,18 @@ def get_project_results(request: Request, id:int, background_tasks: BackgroundTa
 
 async def create_ans_csv(project_id):
     """
-    Write joined answer/input rows for project_id and update the project's answer link.
+    Write the answer CSV of project_id (see write_answers_csv) and update the project's answer link.
 
-    Answers with an unknown HITId are skipped, and the internal dedup_exempt flag is not exported.
+    The link is stored relative to the server, like the other download links.
     """
     print('start background task to create answer csv')
-    hits = {}
-    # get the HITs
-    async with async_db_cursor() as cursor:
-        cursor.execute("""SELECT inputs, hash_id FROM "Hits" where "project_id" = %s """, (project_id, ))
-        for hit in cursor.fetchall():
-            hits[hit['hash_id']] = hit['inputs']
-    # create the answer csv
-    answers = []
-    print(f"Project {project_id} has {len(hits)} hits")
-    async with async_db_cursor() as cursor:
-        cursor.execute("""SELECT * FROM "Answers" where "ProjectId" = %s """, (project_id, ))
-        for ans in cursor.fetchall():
-            ans_part = ans.pop('Answer')
-            ans.pop('dedup_exempt', None)  # internal dedup flag, not part of the exported answer data
-            tmp = hits.get(ans['HITId'])
-            if tmp is None:
-                print(f"Skipping answer with unknown HITId {ans['HITId']}")
-                continue
-            answers.append({**ans, **ans_part, **tmp})
-    
     ans_path = f'static/downloads/Batch_{project_id}.csv'
-    print ("start writing answers to csv")
-    await run_in_threadpool(write_dict_as_csv, answers, f'{BASE_DIR}/{ans_path}')
-    print ("done writing answers to csv")
+    rows, _ = await run_in_threadpool(write_answers_csv, project_id, f'{BASE_DIR}/{ans_path}')
+    print(f"done writing {rows} answers to csv")
     
     async with async_db_cursor() as cursor:
         cursor.execute("""UPDATE "Projects" SET  answer_link =%s, answer_link_created_at=NOW() WHERE "id"=%s RETURNING answer_link_created_at """,
-                       (BASE_URL+"/"+ans_path, project_id))
+                       (f'/api/{ans_path}', project_id))
         if cursor.rowcount == 0:
             print(f'No project with id={project_id}; nothing updated')
         else:
@@ -569,6 +576,102 @@ async def create_ans_csv(project_id):
             print(f"[DB] answer_link_created_at = {db_now}")
     
     print("finished creating answer csv")
+
+
+# Columns of one answer export. Real HIT templates submit a few hundred fields at most; answers with many
+# made-up field names must not make the file grow by a column per name.
+MAX_EXPORT_COLUMNS = 1000
+_ANSWERS_OF_PROJECT = """SELECT * FROM "Answers" WHERE "ProjectId" = %s ORDER BY id"""
+
+
+def joined_answer_rows(cursor, hits, report_skipped=False):
+    """
+    Yield one export row per answer: its columns, its answer fields and the inputs of its HIT, in that order.
+
+    Answers with an unknown HITId are skipped, and the internal dedup_exempt flag is not exported.
+
+    :param cursor: A cursor that has executed _ANSWERS_OF_PROJECT.
+    :param hits: The inputs of each HIT of the project, by HIT id.
+    :param report_skipped: Print a line for each skipped answer.
+    :return: A generator of dicts.
+    """
+    for ans in cursor:
+        ans_part = ans.pop('Answer') or {}
+        ans.pop('dedup_exempt', None)
+        inputs = hits.get(ans['HITId'])
+        if inputs is None:
+            if report_skipped:
+                print(f"Skipping answer with unknown HITId {ans['HITId']}")
+            continue
+        yield {**ans, **ans_part, **inputs}
+
+
+def export_cell(value):
+    """
+    Format one value of the answer export: empty for a missing value, otherwise escaped like escape_csv_formula.
+
+    Times such as SubmitTime always get six decimals of seconds, as in exports made with pandas.
+
+    :param value: The value from the database.
+    :return: The value to write.
+    """
+    if value is None or (isinstance(value, float) and value != value):
+        return ""
+    if isinstance(value, datetime):
+        return value.isoformat(sep=' ', timespec='microseconds')
+    return escape_csv_formula(value)
+
+
+def write_answers_csv(project_id, file_name):
+    """
+    Write the answers of project_id to file_name as CSV, reading them from the database in batches.
+
+    Two passes over the answers in id order, each with a server-side cursor: the first collects the column names
+    in the order they first appear, the second writes the rows. Memory use therefore does not grow with the number
+    of answers. At most MAX_EXPORT_COLUMNS columns are written; further fields are left out and reported.
+    Synchronous: call it with run_in_threadpool from async code.
+
+    :param project_id: The project.
+    :param file_name: The CSV file to write; it is replaced in one step (see write_csv_atomically).
+    :return: (number of answers written, number of fields left out).
+    """
+    with db_cursor() as cursor:
+        cursor.execute("""SELECT inputs, hash_id FROM "Hits" where "project_id" = %s """, (project_id, ))
+        hits = {hit['hash_id']: hit['inputs'] for hit in cursor.fetchall()}
+    print(f"Project {project_id} has {len(hits)} hits")
+
+    columns = {}
+    left_out = set()
+    with db_cursor(cursor_name='answer_export_columns') as cursor:
+        cursor.execute(_ANSWERS_OF_PROJECT, (project_id, ))
+        for row in joined_answer_rows(cursor, hits):
+            for name in row:
+                if name in columns or name in left_out:
+                    continue
+                if len(columns) < MAX_EXPORT_COLUMNS:
+                    columns[name] = None
+                else:
+                    left_out.add(name)
+    if left_out:
+        print(f"Export of project {project_id}: {len(left_out)} fields beyond the first {MAX_EXPORT_COLUMNS} "
+              f"columns were left out")
+
+    written = 0
+
+    def write_rows(file):
+        """Write the header and one line per answer to file."""
+        nonlocal written
+        writer = csv.DictWriter(file, fieldnames=list(columns), restval="", extrasaction='ignore',
+                                lineterminator=os.linesep)
+        writer.writeheader()
+        with db_cursor(cursor_name='answer_export_rows') as cursor:
+            cursor.execute(_ANSWERS_OF_PROJECT, (project_id, ))
+            for row in joined_answer_rows(cursor, hits, report_skipped=True):
+                writer.writerow({name: export_cell(value) for name, value in row.items() if name in columns})
+                written += 1
+
+    write_csv_atomically(file_name, write_rows)
+    return written, len(left_out)
 
 
 _FORMULA_PREFIXES = ('=', '+', '-', '@', '\t', '\r')
@@ -592,12 +695,31 @@ def escape_csv_formula(value):
     return value
 
 
+def write_csv_atomically(file_name, write):
+    """
+    Write a CSV file so that a download or an overlapping write of the same file never sees it partly written.
+
+    write fills a temporary file in the same folder, which then replaces file_name in one step. If write fails,
+    file_name keeps its previous content and the temporary file is removed.
+
+    :param file_name: The file to write.
+    :param write: A function that writes the CSV text to the open file it receives.
+    """
+    tmp_name = f'{file_name}.{uuid.uuid4().hex}.tmp'
+    try:
+        with open(tmp_name, 'w', encoding='utf-8', newline='') as file:
+            write(file)
+        os.replace(tmp_name, file_name)
+    finally:
+        if os.path.exists(tmp_name):
+            os.remove(tmp_name)
+
+
 def write_dict_as_csv(dic_to_write, file_name, header=True):
     """
     Write dict rows to file_name as CSV, with empty strings for missing values and escaped formulas.
 
-    The rows go to a temporary file in the same folder, which then replaces file_name in one step, so a
-    download or an overlapping export of the same file never sees a partly written file.
+    The file is replaced in one step (see write_csv_atomically).
     Synchronous and CPU-bound for large exports: call it with run_in_threadpool from async code.
     """
     df = pd.DataFrame(dic_to_write)
@@ -605,19 +727,12 @@ def write_dict_as_csv(dic_to_write, file_name, header=True):
     
     for col in df.columns:
         df[col] = df[col].map(escape_csv_formula)
-    tmp_name = f'{file_name}.{uuid.uuid4().hex}.tmp'
-    try:
-        df.to_csv(tmp_name, index=False, header=header)
-        os.replace(tmp_name, file_name)
-    finally:
-        if os.path.exists(tmp_name):
-            os.remove(tmp_name)
+    write_csv_atomically(file_name, lambda file: df.to_csv(file, index=False, header=header))
 
 
 @app.get("/admin/projects/{id}/answers/count")
 def get_amt_data(request: Request, response: Response, id: int):
-    """Return the submitted-answer count for project id; infer base URL from request."""
-    set_base_url(request.headers['referer'])
+    """Return the submitted-answer count for project id."""
     with db_cursor() as cursor:
         cursor.execute("""SELECT count(id) as count FROM "Answers" where "ProjectId"=%s """, (id,))
         result = cursor.fetchone()
@@ -643,23 +758,98 @@ def mask_client_ip(ip):
     return str(ipaddress.ip_network(f"{address}/{prefix}", strict=False))
 
 
+# Limits of one submitted answer. Real HIT templates submit a few hundred fields at most; the longest value, the
+# participants' problem reports, stays well below the value limit. nginx also limits the request to 256 KB.
+MAX_ANSWER_FIELDS = 500
+MAX_FIELD_NAME_LENGTH = 200
+MAX_FIELD_VALUE_LENGTH = 100_000
+MAX_ID_LENGTH = 255
+REQUIRED_ANSWER_IDS = ("HITId", "WorkerId", "ProjectId")
+OPTIONAL_ANSWER_IDS = ("HITTypeId", "AssignmentId")
+
+
+def check_answer_fields(fields):
+    """
+    Check the submitted form fields of an answer before they are stored.
+
+    :param fields: The parsed request body: a list of {"name": ..., "value": ...} objects, as jQuery's
+        serializeArray makes them.
+    :raises HTTPException: 400 when fields is not such a list or a value is not a string, number, boolean or null;
+        413 when there are more than MAX_ANSWER_FIELDS fields or a name or value is too long.
+    """
+    if not isinstance(fields, list):
+        raise HTTPException(status_code=400, detail="The answer must be a list of form fields.")
+    if len(fields) > MAX_ANSWER_FIELDS:
+        raise HTTPException(status_code=413, detail=f"An answer can have at most {MAX_ANSWER_FIELDS} fields.")
+    for field in fields:
+        if not isinstance(field, dict) or not isinstance(field.get("name"), str) or "value" not in field:
+            raise HTTPException(status_code=400, detail="Each answer field needs a name and a value.")
+        value = field["value"]
+        if value is not None and not isinstance(value, (str, int, float, bool)):
+            raise HTTPException(status_code=400, detail="An answer value must be text, a number or a boolean.")
+        if len(field["name"]) > MAX_FIELD_NAME_LENGTH:
+            raise HTTPException(status_code=413,
+                                detail=f"Answer field names can have at most {MAX_FIELD_NAME_LENGTH} characters.")
+        if isinstance(value, str) and len(value) > MAX_FIELD_VALUE_LENGTH:
+            raise HTTPException(status_code=413,
+                                detail=f"Answer values can have at most {MAX_FIELD_VALUE_LENGTH} characters.")
+
+
+def check_answer_ids(key_data, project_id):
+    """
+    Check the identifiers that tie an answer to its HIT and worker.
+
+    :param key_data: The metadata fields of the answer (see json_formater).
+    :param project_id: The project id from the URL.
+    :return: HITTypeId, HITId, WorkerId and AssignmentId as text, by name; HITTypeId and AssignmentId are None when
+        they are missing.
+    :raises HTTPException: 400 when HITId, WorkerId or ProjectId is missing or empty, or ProjectId differs from
+        project_id; 413 when an identifier is longer than MAX_ID_LENGTH.
+    """
+    ids = {}
+    for name in REQUIRED_ANSWER_IDS + OPTIONAL_ANSWER_IDS:
+        value = key_data.get(name)
+        if value is None or isinstance(value, bool):
+            ids[name] = None
+        else:
+            ids[name] = str(value)
+        if name in REQUIRED_ANSWER_IDS and (ids[name] is None or not ids[name].strip()):
+            raise HTTPException(status_code=400, detail=f"The answer has no {name}.")
+        if ids[name] is not None and len(ids[name]) > MAX_ID_LENGTH:
+            raise HTTPException(status_code=413, detail=f"{name} can have at most {MAX_ID_LENGTH} characters.")
+    if ids.pop("ProjectId").strip() != str(project_id):
+        raise HTTPException(status_code=400, detail="The answer belongs to another project.")
+    return ids
+
+
 @app.post("/answers/{project_id}")
-async def add_answer(response: Response, info : Request, x_real_ip: str = Header(None, alias='X-Real-IP')):
+async def add_answer(project_id: int, info: Request, x_real_ip: str = Header(None, alias='X-Real-IP')):
     """
     Store a submitted answer; a worker answers a HIT only once.
 
-    The first submission gets a freshly generated validation code. NOT EXISTS checks for earlier
+    The answer must name a HIT of the project in the URL (see check_answer_fields and check_answer_ids for the
+    other checks). The first submission gets a freshly generated validation code. NOT EXISTS checks for earlier
     answers, including those excluded from the partial unique index by the migration. ON CONFLICT
     handles concurrent submissions. Both paths reject a repeat with 409 and keep the first answer.
 
-    :param response: FastAPI response object.
+    :param project_id: The project from the URL; the answer is stored under it.
     :param info: Incoming request carrying the answer payload as JSON.
     :param x_real_ip: Client IP forwarded by the proxy; only its network is stored (see mask_client_ip).
     :return: A dict with the worker's validation code under the 'vcode' key.
     """
-    req_info = await info.json()
+    try:
+        req_info = await info.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="The answer is not valid JSON.") from None
+    check_answer_fields(req_info)
     key_data, answers = json_formater(req_info, 'Answer.')
+    ids = check_answer_ids(key_data, project_id)
     async with async_db_cursor() as cursor:
+        # FOR SHARE keeps the HIT from being deleted until this answer is stored.
+        cursor.execute("""SELECT 1 FROM "Hits" WHERE project_id = %s AND hash_id = %s FOR SHARE""",
+                       (project_id, ids["HITId"]))
+        if cursor.fetchone() is None:
+            raise HTTPException(status_code=400, detail="This task is not part of the project.")
         v_code = generate_vcode()
         answers['v_code'] = v_code
         if x_real_ip is not None:
@@ -681,8 +871,8 @@ async def add_answer(response: Response, info : Request, x_real_ip: str = Header
             )
             ON CONFLICT ("ProjectId", "WorkerId", "HITId") WHERE dedup_exempt = false DO NOTHING
             RETURNING "Answer" ->> 'v_code' AS v_code""",
-            (key_data["HITTypeId"], key_data["HITId"], json.dumps(answers), "Submitted", key_data["WorkerId"],
-             key_data["AssignmentId"], key_data["ProjectId"]))
+            (ids["HITTypeId"], ids["HITId"], json.dumps(answers), "Submitted", ids["WorkerId"],
+             ids["AssignmentId"], project_id))
         result = cursor.fetchone()
     if result is None:
         raise HTTPException(status_code=409, detail="This worker already answered this HIT.")
@@ -760,9 +950,10 @@ def del_project(id: int, background_tasks: BackgroundTasks):
         cursor.execute(""" DELETE FROM "Projects" WHERE  id= %s""", (id,))
 
 def delete_file(filename):
-    """Remove a local file or a URL's local path, printing deletion errors."""
+    """Remove a local file or the local path of a server-made URL or /api/... link, printing deletion errors."""
     if filename[:4] == "http":
         filename = "/".join(filename.split("/")[3:])
+    filename = filename.lstrip("/")
     print(f"delete_file: {filename}")
     try:
         os.remove(f'./{filename}')

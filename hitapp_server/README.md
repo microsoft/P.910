@@ -41,11 +41,12 @@ Run these steps on the VM.
 	cd P.910/hitapp_server
 	```
 
-2. Copy `.env.template` to `.env`, change both passwords in it, and make it readable only by you:
+2. Copy `.env.template` to `.env`, change both passwords in it, set `PUBLIC_BASE_URL` to the address of the server, for
+	example `https://study.example.org`, and make the file readable only by you:
 
 	```bash
 	cp .env.template .env
-	nano .env    # set POSTGRES_PASSWORD and APP_DB_PASS
+	nano .env    # set POSTGRES_PASSWORD, APP_DB_PASS and PUBLIC_BASE_URL
 	chmod 600 .env
 	```
 
@@ -94,8 +95,8 @@ Run these steps on the VM.
 	```
 
 7. Open `https://<your DNS name>/index.html` and log in with the user and password from step 4.
-	Always open the admin pages with the DNS name, not the IP address or `localhost`: the server takes its host name from the
-	first admin page you open after each start, and writes it into the HIT URLs of new projects.
+	New projects get HIT URLs that start with `PUBLIC_BASE_URL`. If you left it empty, the server uses the address of the admin
+	page that creates the project, so then always open the admin pages with the DNS name, not the IP address or `localhost`.
 
 ## Settings for your installation
 
@@ -106,10 +107,12 @@ No host name is written in the code. These are the values tied to an installatio
 | Database passwords | `.env`: `POSTGRES_PASSWORD`, `APP_DB_PASS` | Required. Set your own (step 2). |
 | Admin user and password | `front-end/.htpasswd` | Required. Create it (step 4). |
 | TLS certificate | Host folder `/etc/cert` (mounted in `docker-compose.yml`) and file name `hitapp.pem` (`ssl_certificate` and `ssl_certificate_key` in `front-end/nginx.conf`) | Required. Put the certificate at `/etc/cert/hitapp.pem`, or change the folder in `docker-compose.yml` and the file name in `front-end/nginx.conf` (step 5). |
-| Host name in HIT URLs and download links | Not configured. `set_base_url` in `api/main.py` takes it from the first admin page opened after each start. | Open the admin pages with your DNS name (step 7). |
+| Host name in HIT URLs | `.env`: `PUBLIC_BASE_URL`, for example `https://study.example.org` | Recommended (step 2). When it is empty, the address of the admin page that creates the project is used (step 7). |
 | Security policy of the HIT pages | `.env`: `HIT_CSP` (`relaxed` or `strict`, default `relaxed`) | Optional. See [HIT page security policy](#hit-page-security-policy). |
 | Ports | `ports` of `frontend` in `docker-compose.yml`: 80 and 443 | Optional. |
 | Largest upload | `client_max_body_size 20M` in `front-end/nginx.conf` | Optional. Raise it for larger templates or CSV files. |
+| Answer limits | `client_max_body_size 256k` in `location /api/answers/` of `front-end/nginx.conf`, and `MAX_ANSWER_FIELDS` (500 fields), `MAX_FIELD_VALUE_LENGTH` (100,000 characters) and `MAX_ID_LENGTH` (255 characters) in `api/main.py` | Optional. Larger answers get HTTP 413. Raise them only for templates that submit more data. |
+| Request rate limits | `limit_req_zone` and `limit_conn_zone` in `front-end/nginx.conf`: for each client IP address 10 requests a second (bursts of 30) to the public API and HIT pages, 1 answer a second (bursts of 20) and 20 open connections | Optional. Clients over a limit get HTTP 429; admin requests are not limited. Raise them if many participants share one IP address. |
 | Backup retention | `-mtime +30` in `backup_database.sh` (30 days) | Optional. |
 | jQuery and Bootstrap | Versions and URLs in `download_assets.sh` and, for the AMT page, `configure/configs/online.yaml` | Optional. |
 
@@ -191,9 +194,10 @@ Copy both files to storage outside the VM. They contain the participants' answer
 	tar -xzf static_<date>_<time>.tar.gz
 	```
 
-If the new VM has another DNS name, projects created on the old server keep the old name in their HIT URLs (the links posted
-on the crowdsourcing platform) and in the HIT list links on their project page. The HIT pages themselves use relative links,
-and the answer download link gets the new name when you export the answers again.
+If the new VM has another DNS name, set `PUBLIC_BASE_URL` in its `.env` to the new name. Projects created on the old
+server keep the old name in their HIT URLs (the links posted on the crowdsourcing platform), and projects created before
+`PUBLIC_BASE_URL` existed also in the HIT list links on their project page. The HIT pages use relative links, and so do the
+HIT list links of newer projects and every answer download link; export the answers again to update an old one.
 
 ## Upgrade a server that runs an older version
 
@@ -225,6 +229,13 @@ Changes that affect existing installations:
 	[HIT page security policy](#hit-page-security-policy).
 * HIT pages of new projects show a cookie and browser storage notice; see
 	[Cookie and browser storage notice](#cookie-and-browser-storage-notice).
+* The host name in the HIT URLs of new projects comes from `PUBLIC_BASE_URL` in `.env`, or from the admin request that creates
+	the project; the Referer header is no longer used. Add `PUBLIC_BASE_URL` to your `.env`.
+* The answer endpoint checks each answer: it must name a HIT of the project in its URL (HTTP 400 otherwise) and stay within the
+	[answer limits](#settings-for-your-installation) (HTTP 413 otherwise). nginx limits the request rate of the public API (HTTP 429).
+	HIT pages of new projects ask participants to submit again when an answer could not be sent.
+* New database migrations index the answer lookups by project (`2026-12-21_answers_lookup_index.sql`) and require
+	`ProjectId` and `HITId` in new answers (`2026-12-22_answers_require_ids.sql`). `restore_database.sh` applies them.
 * The offline configuration (`docker-compose-offline.yml`, `configure/configs/offline.yaml`) was removed.
 
 ## Stop the server

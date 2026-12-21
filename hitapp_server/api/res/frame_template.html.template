@@ -214,6 +214,7 @@ $(function() {
 	        console.log($("#work_duration_sec").val());
 	    }
         var formData = JSON.stringify($("#hit-form").serializeArray());
+        document.getElementById('submit_error').hidden = true;
         $.ajax({
             url: '../../answers/{{cfg.project_id}}',
             type: 'post',
@@ -227,6 +228,9 @@ $(function() {
                 // The server accepts only one answer per worker and HIT.
                 if (xhr.status === 409) {
                     hide_hit();
+                } else {
+                    // For example too many requests (429) or no connection; the answer was not stored.
+                    document.getElementById('submit_error').hidden = false;
                 }
             },
         });
@@ -264,6 +268,9 @@ inside html
 </div>
 
 <p class="text-center" id = "submit_id"><input type="submit" id="submitButton" class="btn btn-primary" value="Submit" /></p>
+<section class="container" id="submit_error" role="alert" hidden>
+	<p>Your answer could not be sent. Please wait a moment and click Submit again.</p>
+</section>
 
 </form>
 <section class="container" id="hit_id_performed" hidden>

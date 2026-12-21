@@ -100,11 +100,17 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-E
 	CREATE UNIQUE INDEX "Answers_pwh_uniq_fwd"
     ON public."Answers" ("ProjectId", "WorkerId", "HITId") WHERE dedup_exempt = false;
 
-	CREATE INDEX "Answers_hit_worker_idx"
-    ON public."Answers" ("HITId", "WorkerId");
+	CREATE INDEX "Answers_project_hit_worker_idx"
+    ON public."Answers" ("ProjectId", "HITId", "WorkerId");
+
+	ALTER TABLE ONLY public."Answers"
+    ADD CONSTRAINT "Answers_ids_present" CHECK ("ProjectId" IS NOT NULL AND "HITId" IS NOT NULL);
 
 	ALTER TABLE ONLY public."Hits"
     ADD CONSTRAINT "Hits_pkey" PRIMARY KEY (id);
+
+	CREATE INDEX "Hits_project_hash_idx"
+    ON public."Hits" (project_id, hash_id);
 
 	ALTER TABLE ONLY public."Projects"
     ADD CONSTRAINT "Projects_pkey" PRIMARY KEY (id);
