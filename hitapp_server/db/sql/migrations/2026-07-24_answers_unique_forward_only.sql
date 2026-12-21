@@ -21,13 +21,9 @@
 --   2. Create a PARTIAL unique index over (ProjectId, WorkerId, HITId) WHERE dedup_exempt = false.
 --      Because it is partial, it ignores the exempt (legacy) rows entirely — so it can be created
 --      even though duplicates exist today, and it only constrains rows inserted from now on.
---   The application's add_answer() UPSERT targets this same partial index
---   (`ON CONFLICT (...) WHERE dedup_exempt = false`), so new submissions dedup among themselves
---   while legacy rows are never considered. init-db.sh sets this up identically for fresh installs.
---
---   Net effect on the existing dataset: unchanged (every legacy row kept as-is, just marked
---   dedup_exempt = true). A worker who had a legacy duplicate and is re-served after this migration
---   will get one new (enforced) row; further re-serves of it then UPSERT rather than duplicate.
+--   The application's add_answer() checks all answers with NOT EXISTS, including legacy rows.
+--   ON CONFLICT ... DO NOTHING uses the partial index to handle concurrent submissions.
+--   Existing answers are preserved and still prevent the worker from answering the HIT again.
 --
 -- DEPLOY ORDER (IMPORTANT)
 --   The new add_answer() code uses "ON CONFLICT (...) WHERE dedup_exempt = false", which REQUIRES

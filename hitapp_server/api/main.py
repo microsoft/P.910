@@ -612,10 +612,9 @@ async def add_answer(response: Response, info : Request, x_real_ip: str = Header
     """
     Store a submitted answer; a worker answers a HIT only once.
 
-    The first submission is inserted with a freshly generated validation code. A second submission
-    from the same worker for the same HIT hits the unique index on (ProjectId, WorkerId, HITId), is
-    not stored and gets 409; the first answer is kept. The insert is atomic, so this also holds for
-    concurrent submissions.
+    The first submission gets a freshly generated validation code. NOT EXISTS checks for earlier
+    answers, including those excluded from the partial unique index by the migration. ON CONFLICT
+    handles concurrent submissions. Both paths reject a repeat with 409 and keep the first answer.
 
     :param response: FastAPI response object.
     :param info: Incoming request carrying the answer payload as JSON.
@@ -630,8 +629,18 @@ async def add_answer(response: Response, info : Request, x_real_ip: str = Header
         if x_real_ip is not None:
             answers['X-Real-IP'] = '.'.join(x_real_ip.split('.')[:-1])+'.0/24'
         cursor.execute(
-            """INSERT INTO "Answers"("HITTypeId", "HITId", "Answer", "AssignmentStatus", "WorkerId",
-            "AssignmentId", "ProjectId") VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """WITH incoming (hit_type_id, hit_id, answer, status, worker_id, assignment_id, project_id) AS (
+                VALUES (%s, %s, %s::json, %s, %s, %s, %s::integer)
+            )
+            INSERT INTO "Answers" ("HITTypeId", "HITId", "Answer", "AssignmentStatus", "WorkerId",
+                                   "AssignmentId", "ProjectId")
+            SELECT * FROM incoming
+            WHERE NOT EXISTS (
+                SELECT 1 FROM "Answers"
+                WHERE "ProjectId" = incoming.project_id
+                  AND "WorkerId" = incoming.worker_id
+                  AND "HITId" = incoming.hit_id
+            )
             ON CONFLICT ("ProjectId", "WorkerId", "HITId") WHERE dedup_exempt = false DO NOTHING
             RETURNING "Answer" ->> 'v_code' AS v_code""",
             (key_data["HITTypeId"], key_data["HITId"], json.dumps(answers), "Submitted", key_data["WorkerId"],
