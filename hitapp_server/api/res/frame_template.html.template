@@ -31,15 +31,29 @@ function getURLParam( name, defaultValue ) {
    } 
 }
 
+/**
+ * Decode a query value like the server does ('+' is a space), so the page and random_hit use the same worker id.
+ *
+ * @param {string} value - Raw value from getURLParam.
+ * @returns {string} The decoded value, or value unchanged when it is not valid percent-encoding.
+ */
+function decodeURLValue(value) {
+    try {
+        return decodeURIComponent(value.replace(/\+/g, ' '));
+    } catch (e) {
+        return value;
+    }
+}
+
 function setIds(){
   assignmentID = getURLParam('assignmentId', "not_set");
   if (assignmentID == "not_set"){
      assignmentID = getURLParam('SESSION_ID', "");
   }
   document.getElementById('assignmentId').value = assignmentID;
-  workerId = getURLParam('user_id', "not_set");
-  if (workerId == "not_set"){
-      workerId = getURLParam('PROLIFIC_PID', "");
+  workerId = decodeURLValue(getURLParam('user_id', ""));
+  if (!workerId){
+      workerId = decodeURLValue(getURLParam('PROLIFIC_PID', ""));
   }
 
   if(!workerId){	
