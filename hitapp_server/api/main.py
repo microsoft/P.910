@@ -27,7 +27,7 @@ import json
 from shutil import copyfile
 from fastapi.responses import RedirectResponse, JSONResponse
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlencode, quote
 from datetime import datetime
 import pandas as pd
 from fastapi import File, UploadFile
@@ -506,7 +506,10 @@ def get_random_hit(request: Request, id: int, worker_id: str = None):
     """
     Redirect to a random HIT of project id that still needs answers.
 
-    worker_id defaults to the w_id cookie; when known, HITs this worker already answered are skipped.
+    The worker is identified, in this order, by worker_id, the user_id or PROLIFIC_PID parameter of the link (names
+    in any letter case, like the HIT page reads them) or the w_id cookie; when known, HITs this worker already
+    answered are skipped. The other parameters of the link, such as STUDY_ID and SESSION_ID, are passed on to the
+    HIT page, so it stores the answer under the same ids; user_id is set when the page would otherwise use another id.
     Return a message instead when the project does not exist or no HIT is available.
 
     The n_assignment limit is best effort: no HIT is reserved, so workers who open this link before anyone
@@ -516,9 +519,17 @@ def get_random_hit(request: Request, id: int, worker_id: str = None):
     Only answers stored for this project count. They are counted once per project in one grouped query, which the
     "Answers_project_hit_worker_idx" index serves, instead of once per HIT.
     """
-    if worker_id is None:
-        worker_id = request.cookies.get('w_id')
-    wid = ""
+    forwarded = [(key, value) for key, value in request.query_params.multi_items() if key.lower() != 'worker_id']
+    link_ids = {key.lower(): value for key, value in reversed(forwarded) if value}
+    if not worker_id:
+        worker_id = link_ids.get('user_id') or link_ids.get('prolific_pid') or request.cookies.get('w_id')
+    if 'campaign_id' not in link_ids:
+        forwarded.append(('campaign_id', 'hit_app_server'))
+    if 'assignmentid' not in link_ids and 'session_id' not in link_ids:
+        forwarded.insert(0, ('assignmentId', '{0}'))
+    if worker_id and worker_id != (link_ids.get('user_id') or link_ids.get('prolific_pid')):
+        forwarded = [(key, value) for key, value in forwarded if key.lower() != 'user_id']
+        forwarded.append(('user_id', worker_id))
     with db_cursor() as cursor:
         cursor.execute("""SELECT COUNT(*) FROM "Projects" WHERE id = %s""", (id,))
         project_exists = cursor.fetchone()['count'] > 0
@@ -528,7 +539,6 @@ def get_random_hit(request: Request, id: int, worker_id: str = None):
         
         skip_answered = ""
         if worker_id:
-            wid = "&user_id="+worker_id
             skip_answered = """AND NOT EXISTS (
                                     SELECT 1 FROM "Answers" AS mine
                                     WHERE mine."ProjectId" = %(project_id)s AND mine."HITId" = h.hash_id
@@ -546,7 +556,7 @@ def get_random_hit(request: Request, id: int, worker_id: str = None):
         hit = cursor.fetchone()
         if hit:
             # Relative to /api/projects/{id}/random_hit, so the redirect stays on the host the worker opened.
-            hit_url = f'../../static/hits/{hit["hash_id"]}.html?'+'assignmentId={0}&campaign_id=hit_app_server'+wid
+            hit_url = f'../../static/hits/{hit["hash_id"]}.html?' + urlencode(forwarded, safe='{}', quote_via=quote)
             return RedirectResponse(hit_url)
         else:
             return {"message": "No available HITs for this worker."}
