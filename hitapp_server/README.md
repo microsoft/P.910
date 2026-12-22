@@ -12,7 +12,7 @@ The server runs on one Linux virtual machine (VM) with Docker Compose.
 |---|---|
 | `frontend` | nginx. Serves HTTPS on port 443 and redirects port 80 to it. The admin pages need a password (`front-end/.htpasswd`); the HIT pages, the verification page (`/v/`) and the answer API are public. |
 | `api` | The FastAPI application in `api/`. Creates HITs, stores answers and writes the answer CSV files. |
-| `dbx` | PostgreSQL 14. Created by `db/sql/init-db.sh` on first start. |
+| `dbx` | PostgreSQL 17. Created by `db/sql/init-db.sh` on first start. |
 
 Data on the VM, inside the `hitapp_server` folder:
 
@@ -21,7 +21,7 @@ Data on the VM, inside the `hitapp_server` folder:
 | `postgres-data/` | The database files. |
 | `static/` | Uploaded project templates and CSV files (`projects/`), one page per HIT (`hits/`) and generated files to download (`downloads/`). These are not in the database. |
 | `db-backups/` | Database backups made by `backup_database.sh`. |
-| `nginx-logs/` | nginx access and error logs. |
+| `nginx-logs/` | nginx access and error logs. Rotate them; see [Logs](#logs). |
 
 ## Requirements
 
@@ -182,6 +182,30 @@ The database and the `static/` folder are both needed to restore a server.
 
 Copy both files to storage outside the VM. They contain the participants' answers and worker IDs.
 
+## Logs
+
+nginx writes `nginx-logs/access.log` and `nginx-logs/error.log` (level `warn`). Docker does not limit the size of these files,
+and the access log contains IP addresses and the HIT URLs with the participants' worker IDs. Rotate them with logrotate: create
+`/etc/logrotate.d/hitapp-nginx` with the path of your `hitapp_server` folder, for example to keep 14 days:
+
+```
+/path/to/hitapp_server/nginx-logs/*.log {
+	daily
+	rotate 14
+	compress
+	delaycompress
+	missingok
+	notifempty
+	sharedscripts
+	postrotate
+		docker exec front-end nginx -s reopen >/dev/null 2>&1 || true
+	endscript
+}
+```
+
+`sudo logrotate -d /etc/logrotate.d/hitapp-nginx` shows what it would do without changing anything. The `api` and `dbx`
+containers log to Docker; set `log-opts` in `/etc/docker/daemon.json` to limit those logs.
+
 ## Move to a new VM
 
 1. Set up the new server as described in [Set up a new server](#set-up-a-new-server).
@@ -247,6 +271,9 @@ Changes that affect existing installations:
 * New database migrations (`2026-12-21_answers_lookup_index.sql`, `2026-12-22_answers_require_ids.sql`) add indexes and a check
 	for new answers. `restore_database.sh` applies them.
 * The offline configuration (`docker-compose-offline.yml`, `configure/configs/offline.yaml`) was removed.
+* The database runs on PostgreSQL 17 instead of 14, which gets no more updates since November 2026. The steps above restore the
+	backup into the new database.
+* nginx logs at level `warn` instead of `debug`. Rotate `nginx-logs/` as described in [Logs](#logs).
 
 ## Stop the server
 
@@ -268,5 +295,11 @@ The data stays in `postgres-data/` and `static/`. Delete those folders to remove
 	to run it; `restore_database.sh` applies all of them.
 * **The `frontend` container keeps restarting**: check that `/etc/cert/hitapp.pem` exists and that `front-end/.htpasswd` is a file,
 	then read `nginx-logs/error.log`.
-* **`invalid command \restrict` during a restore**: backups made by PostgreSQL 14.19 or later need a `psql` of the same version.
-	Update the database image with `sudo docker compose pull dbx` and start it again.
+* **`invalid command \restrict` during a restore**: backups made by PostgreSQL 14.19, 17.6 or later contain `\restrict` lines,
+	which need `psql` 17.6 or later in the `dbx` container. Update the database image with `sudo docker compose pull dbx` and start
+	it again.
+* **`dbx` keeps restarting with `database files are incompatible with server`**: `postgres-data/` was created by PostgreSQL 14,
+	for example by a test installation of this version before it moved to PostgreSQL 17, which cannot open it. Set
+	`image: postgres:14-alpine` for `dbx` in `docker-compose.yml` again, start the server and back up the database with
+	`backup_database.sh`. Stop the server, move `postgres-data/` aside, undo the image change, start the server and restore the
+	backup with `restore_database.sh`.

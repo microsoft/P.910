@@ -3,7 +3,7 @@ services:
     build:
       context: ./api
       dockerfile: Dockerfile
-    command: uvicorn api.main:app --reload --workers 1 --host api --port 8000
+    command: uvicorn api.main:app --workers 1 --host api --port 8000
     container_name: api
     env_file:
       - ./.env
@@ -18,7 +18,7 @@ services:
       - internal
 
   dbx:
-    image: postgres:14-alpine
+    image: postgres:17-alpine
     restart: always
     container_name: dbx
     volumes:
