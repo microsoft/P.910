@@ -1,41 +1,58 @@
-version: '3.8'
 services:
   api:
     build:
       context: ./api
       dockerfile: Dockerfile
-    command: uvicorn api.main:app --reload --workers 1 --host api --port 8000
+    command: uvicorn api.main:app --workers 1 --host api --port 8000
     container_name: api
     env_file:
       - ./.env
     depends_on:
       - dbx
-    ports:
-      - 8000:8000
+    expose:
+      - "8000"
     volumes:
       - ./static:/code/api/static
+    restart: always
+    networks:
+      - internal
+
   dbx:
-    image: postgres:14-alpine
+    image: postgres:17-alpine
     restart: always
     container_name: dbx
     volumes:
-      - dev_data2:/var/lib/postgresql/data
+      - ./postgres-data:/var/lib/postgresql/data
+      - ./db-backups:/backups
       - ./db/sql/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh
     env_file:
       - ./.env
-    ports:
-      - 5432:5432
+    expose:
+      - "5432"
+    networks:
+      - internal
+      
   frontend:
     build: ./front-end/.
     container_name: front-end
+    restart: always
     volumes:
       - ./front-end/html/:/usr/share/nginx/html
-      - ./front-end/.htpasswd:/var/www/.htpasswd
+      - ./front-end/.htpasswd:/var/www/.htpasswd:ro
+      - ./front-end/hit-csp-${HIT_CSP:-relaxed}.conf:/etc/nginx/hit-csp.conf:ro
+      - /etc/cert:/etc/cert:ro
+      - ./front-end/static/:/usr/share/nginx/html/static
+      - ./nginx-logs:/var/log/nginx/
     ports:
       - 80:80
+      - 443:443
     depends_on:
       - dbx
       - api
-volumes:
-   dev_data2:
+    networks:
+      - internal
+
+networks:
+  internal:
+    driver: bridge
 

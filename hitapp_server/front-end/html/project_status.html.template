@@ -52,7 +52,7 @@ function getURLParam( name, defaultValue ) {
 
 function update_status(){
 	project_id = getURLParam('id', -1);
-	$.get(BASE_URL+"/projects/"+project_id, function(data, status){
+	$.get(BASE_URL+"/admin/projects/"+project_id, function(data, status){
 		console.log(data);
 		project = data['project']
 		data_for_amt = project['data_for_amt']
@@ -67,7 +67,7 @@ function update_status(){
 
 function get_answer_count(){
 	project_id = getURLParam('id', -1);
-	$.get(BASE_URL+"/projects/"+project_id+"/answers/count", function(data, status){
+	$.get(BASE_URL+"/admin/projects/"+project_id+"/answers/count", function(data, status){
 		console.log(data);
 		ans_count = data['count'];
 		$("#answers").html(ans_count);
@@ -82,7 +82,41 @@ function get_answer_count(){
 
 
 var all_assignment= 0;
+var answer_link_baseline = null;
+// Bound the export polling: the background create_ans_csv task can fail without ever updating
+// answer_link_created_at, so without a cap update_answer_links would poll forever. ~3 min at 3s.
+var answer_poll_attempts = 0;
+var ANSWER_POLL_MAX = 60;
+// Identifies the current polling loop; bumped on each Download click so a new request supersedes any
+// still-running loop (otherwise concurrent loops share the counter and time out early).
+var answer_poll_token = 0;
 
+/**
+ * Show a download link in an element without interpreting the link as HTML.
+ * The server stores the links relative to itself; projects of older versions have absolute links.
+ * Only http and https links are made clickable.
+ *
+ * @param {string} selector - jQuery selector of the element that gets the link.
+ * @param {string} link - The stored link, for example '/api/static/downloads/Batch_3.csv'.
+ */
+function show_download_link(selector, link){
+	var element = $(selector).empty();
+	if (typeof link !== "string" || link === ""){
+		return;
+	}
+	var url;
+	try {
+		url = new URL(link, window.location.href);
+	} catch (e) {
+		element.text(link);
+		return;
+	}
+	if (url.protocol !== "https:" && url.protocol !== "http:"){
+		element.text(link);
+		return;
+	}
+	$("<a>").attr({"href": url.href, "target": "_blank", "download": ""}).text(url.href).appendTo(element);
+}
 
 function update_page(project){
 	$("#name").val(project["name"]);
@@ -91,8 +125,8 @@ function update_page(project){
 	$("#status").val(project["status"]);
 	$("#nhits").val(project["n_hits"]);
 
-	$("#hit_download").html('<a href="'+project["data_for_amt"]["html"]+'" target="_blank" download>'+project["data_for_amt"]["html"]+'</a>');
-	$("#csv_download").html('<a href="'+project["data_for_amt"]["csv"]+'" target="_blank" download>'+project["data_for_amt"]["csv"]+'</a>');
+	show_download_link("#hit_download", project["data_for_amt"]["html"]);
+	show_download_link("#csv_download", project["data_for_amt"]["csv"]);
 	$("#loader").hide();
 	$("#note").hide();
 
@@ -112,47 +146,81 @@ $(function() {
 
 function server_prep_download(){
 	project_id = getURLParam('id', -1);
-	$.get(BASE_URL+"/projects/"+project_id+"/answers/download", function(data, status){
-	});
+	// POST (not GET) so the CSRF origin guard applies to this state-changing export trigger.
+	// Returns the jqXHR so the caller can start polling only after the trigger succeeds.
+	return $.post(BASE_URL+"/admin/projects/"+project_id+"/answers/download");
 }
 
-function update_answer_links(){
+function update_answer_links(token){
+	// A newer Download click supersedes this loop.
+	if (token !== answer_poll_token){ return; }
 	project_id = getURLParam('id', -1);
-	console.log(project_id);
-	$.get(BASE_URL+"/projects/"+project_id, function(data, status){
-		console.log(data);
-
-		project = data['project']
-		console.log();
-		if (!project) return;
-		last_created_answer = project['answer_link_created_at'];
-		console.log(last_created_answer);
-		if (last_created_answer ==null){
-			setTimeout(update_status, 3000);
-		}else{
-			create_at = Date.parse(last_created_answer);
-
-			diff_min = (Date.now()- create_at)/60000;
-			console.log(diff_min);
-			if (diff_min>1) {
-				// the answer is too old, wait for the new one
-				setTimeout(update_answer_links, 3000);
-			}else {
-				$("#download_ans").html('<a href="'+project["answer_link"]+'" target="_blank" download>'+project["answer_link"]+'</a>')
-				$("#loader_ans").hide()
-			}
+	$.get(BASE_URL+"/admin/projects/"+project_id, function(data, status){
+		if (token !== answer_poll_token){ return; }
+		project = data && data['project'];
+		if (!project){
+			schedule_answer_poll(token);
+			return;
 		}
-
+		last_created_answer = project['answer_link_created_at'];
+		// Poll until a NEW export finishes: the timestamp string differs from the value
+		// captured when Download was clicked. String compare avoids any timezone/clock parsing.
+		if (last_created_answer == null || last_created_answer === answer_link_baseline){
+			schedule_answer_poll(token);
+		} else {
+			show_download_link("#download_ans", project["answer_link"]);
+			$("#loader_ans").hide();
+		}
+	}).fail(function(){
+		// A failed poll request (network/timeout/401/5xx) must also go through the capped path,
+		// otherwise the loader would stay visible forever.
+		schedule_answer_poll(token);
 	});
 }
 
-
+// Schedule the next poll, or give up with an error once the bound is reached. The background
+// export can fail silently (never updating answer_link_created_at), so this stops the otherwise
+// unbounded polling and tells the operator to retry.
+function schedule_answer_poll(token){
+	if (token !== answer_poll_token){ return; }
+	if (++answer_poll_attempts > ANSWER_POLL_MAX){
+		$("#download_ans").html("Preparing the answers timed out \u2014 the export may have failed. Please refresh the page and try again.");
+		$("#loader_ans").hide();
+		return;
+	}
+	setTimeout(function(){ update_answer_links(token); }, 3000);
+}
 
 function prepare_ans_download(){
 	console.log("prepare_ans_download");
 	$("#ans_section").show();
-	server_prep_download();
-	update_answer_links();
+	$("#download_ans").html("Preparing answers ...");
+	$("#loader_ans").show();
+	project_id = getURLParam('id', -1);
+	// Allocate the token synchronously, in click order, and reset the counter now -- so an
+	// out-of-order baseline response cannot mis-assign tokens or let a superseded click mutate state.
+	answer_poll_attempts = 0;
+	var poll_token = ++answer_poll_token;
+	// Capture the current answer-file timestamp, then request a fresh export and poll
+	// until that timestamp changes (new file ready).
+	$.get(BASE_URL+"/admin/projects/"+project_id, function(data, status){
+		if (poll_token !== answer_poll_token){ return; }
+		project = data && data['project'];
+		answer_link_baseline = project ? project['answer_link_created_at'] : null;
+		// Start polling only after the export trigger succeeds; otherwise the timestamp can
+		// never change and the page would spin on "Preparing answers ..." forever.
+		server_prep_download()
+			.done(function(){ schedule_answer_poll(poll_token); })
+			.fail(function(){
+				if (poll_token !== answer_poll_token){ return; }
+				$("#download_ans").html("Could not start the export. Please refresh the page and try again.");
+				$("#loader_ans").hide();
+			});
+	}).fail(function(){
+		if (poll_token !== answer_poll_token){ return; }
+		$("#download_ans").html("Could not read the project. Please refresh the page and try again.");
+		$("#loader_ans").hide();
+	});
 }
 
 
@@ -208,13 +276,14 @@ function prepare_ans_download(){
 
 											  </tr>
 										</table>
+										<small>(if the download got stuck, refresh the page and click on the Download again)</small>
 
 								  </div>
 								  <p style="margin:50px 0px"></p>
-								  <p><b>AMT resources</b> download the following resources to create your job in AMT</p>
+								  <p><b>Resources:</b> download the following resources to create your job in the CS platform:</p>
 								  <table class="left_space">
-									  <tr><td>AMT HIT</td><td><div id="hit_download" class="left_space">Loading...</div></td></tr>
-									  <tr><td>AMT input file</td><td><div id="csv_download" class="left_space">Loading...</div></td></tr>
+									  <tr><td>HIT description:</td><td><div id="hit_download" class="left_space">Loading...</div></td></tr>
+									  <tr><td>HIT input file:</td><td><div id="csv_download" class="left_space">Loading...</div></td></tr>
 								  </table>
 							  </div>
 						  </div>

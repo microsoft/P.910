@@ -3,12 +3,11 @@
 
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-EOSQL
     CREATE USER $APP_DB_USER WITH PASSWORD '$APP_DB_PASS';
-    CREATE DATABASE $APP_DB_NAME;
-    GRANT ALL PRIVILEGES ON DATABASE $APP_DB_NAME TO $APP_DB_USER;
+    CREATE DATABASE $APP_DB_NAME OWNER $APP_DB_USER;
     \connect $APP_DB_NAME $APP_DB_USER
 
     CREATE TYPE "PLATFORM" AS ENUM (
-    'AMT'
+    'AMT', 'PL', 'CW','outside'
     );
 
     CREATE TYPE "STATUS" AS ENUM (
@@ -26,7 +25,8 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-E
         "ProjectId" integer,
         "HITId" character varying,
         "HITTypeId" character varying,
-        "SubmitTime" timestamp with time zone DEFAULT now()
+        "SubmitTime" timestamp with time zone DEFAULT now(),
+        dedup_exempt boolean NOT NULL DEFAULT false
 	);
 
 	CREATE SEQUENCE "Answers_id_seq"
@@ -96,8 +96,20 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-E
 	ALTER TABLE ONLY public."Answers"
     ADD CONSTRAINT "Answers_pkey" PRIMARY KEY (id);
 
+	CREATE UNIQUE INDEX "Answers_pwh_uniq_fwd"
+    ON public."Answers" ("ProjectId", "WorkerId", "HITId") WHERE dedup_exempt = false;
+
+	CREATE INDEX "Answers_project_hit_worker_idx"
+    ON public."Answers" ("ProjectId", "HITId", "WorkerId");
+
+	ALTER TABLE ONLY public."Answers"
+    ADD CONSTRAINT "Answers_ids_present" CHECK ("ProjectId" IS NOT NULL AND "HITId" IS NOT NULL);
+
 	ALTER TABLE ONLY public."Hits"
     ADD CONSTRAINT "Hits_pkey" PRIMARY KEY (id);
+
+	CREATE INDEX "Hits_project_hash_idx"
+    ON public."Hits" (project_id, hash_id);
 
 	ALTER TABLE ONLY public."Projects"
     ADD CONSTRAINT "Projects_pkey" PRIMARY KEY (id);

@@ -1,0 +1,31 @@
+# secrets and credentials
+.env
+front-end/.htpasswd
+
+# data written on the server
+postgres-data/
+db-backups/
+nginx-logs/
+static/answers/*
+static/downloads/*
+static/hits/*
+static/projects/*
+static/rec/*
+!static/*/.keep
+
+# generated from the *.template files by configure/setup_ubuntu.sh
+api/res/frame_template.html
+api/res/HIT_app_rand_assignment.html
+front-end/html/create_project.html
+front-end/html/index.html
+front-end/html/project_status.html
+front-end/html/v/verification.html
+
+# downloaded by download_assets.sh
+static/assets/*
+!static/assets/.keep
+front-end/static/
+
+__pycache__/
+*.pyc
+.DS_Store

@@ -7,12 +7,21 @@
 -->
 <html><head><title></title><meta http-equiv="Content-Type" content="text/html; charset=UTF-8"/>
 <script src="<<JQUERY_JS>>"></script>
+<style>
+    #storage_notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0 0 12px 0;
+        padding: 10px 16px; background: #f1f3f5; border-bottom: 1px solid #ced4da; color: #212529;
+        font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; font-size: 14px; line-height: 1.4; }
+    #storage_notice[hidden] { display: none; }
+    #storage_notice p { flex: 1 1 320px; margin: 0; }
+    #storage_notice button { padding: 4px 24px; font-size: 14px; cursor: pointer; }
+</style>
 </head> <body>
-<script type="text/javascript">
+<script type="text/javascript" id="js_part1" nonce="csp_nonce_token">
 
 function getURLParam( name, defaultValue ) { 
-   var regexS = "[\?&]"+name+"=([^&#]*)"; 
-   var regex = new RegExp( regexS ); 
+   //name = name.toUpperCase();
+   var regexS = "[\\?&]"+name+"=([^&#]*)"; 
+   var regex = new RegExp( regexS, "i" ); 
    var tmpURL = window.location.href; 
    var results = regex.exec( tmpURL );  
    if( results == null ) { 
@@ -22,18 +31,42 @@ function getURLParam( name, defaultValue ) {
    } 
 }
 
+/**
+ * Decode a query value like the server does ('+' is a space), so the page and random_hit use the same worker id.
+ *
+ * @param {string} value - Raw value from getURLParam.
+ * @returns {string} The decoded value, or value unchanged when it is not valid percent-encoding.
+ */
+function decodeURLValue(value) {
+    try {
+        return decodeURIComponent(value.replace(/\+/g, ' '));
+    } catch (e) {
+        return value;
+    }
+}
+
 function setIds(){
-  assignmentID = getURLParam('assignmentId', "");
+  assignmentID = getURLParam('assignmentId', "not_set");
+  if (assignmentID == "not_set"){
+     assignmentID = getURLParam('SESSION_ID', "");
+  }
   document.getElementById('assignmentId').value = assignmentID;
-  workerId = getURLParam('user_id', "");
+  workerId = decodeURLValue(getURLParam('user_id', ""));
+  if (!workerId){
+      workerId = decodeURLValue(getURLParam('PROLIFIC_PID', ""));
+  }
+
   if(!workerId){	
+       
 	workerId = getLocalWorkerID();
 	
   }
   console.log(workerId);
   document.getElementById('workerId').value = workerId;  
-  document.getElementById('campaignId').value = getURLParam('campaign_id', "");;  
+  document.getElementById('campaignId').value = getURLParam('campaign_id', "");  
+  document.getElementById('studyId').value = getURLParam('study_id', "");
   
+
   url = window.location.href;
   url = removeURLParameter(url,"campaign_id");
   url = removeURLParameter(url,"user_id");
@@ -49,6 +82,8 @@ function getLocalWorkerID(){
 		createCookie(c_name,"loc"+id,1440*7*4)
 		local_worker_id = readCookie(c_name);		
 	}
+	// Also keep the id in a real cookie: random_hit reads it there to skip the HITs this browser already answered.
+	document.cookie = c_name + "=" + encodeURIComponent(local_worker_id) + "; path=/; max-age=" + (60*60*24*7*4) + "; SameSite=Lax; Secure";
 	return local_worker_id;
 }
 
@@ -109,19 +144,25 @@ function createCookie(name, value, minutes) {
 }
 
 function isAssignmentEligible(){
-   // one worker can not do multiple task from a same hitID
-   hit_type_id = $("input[name=HITTypeId]").val();
-   hit_id = $("input[name=HITId]").val();
-   hit_ids =  readCookie(hit_type_id)
-   if (hit_ids && hit_ids.includes(hit_id)){
-        // heck if this assignment is done before
-        assignmentId = $("input[name=AssignmentId]").val();
-        assignmentId_by_this_worker =  readCookie(hit_type_id+"_assign");
-        if (assignmentId_by_this_worker && assignmentId_by_this_worker.includes(assignmentId))
-            return;
-        //then it is a assignment from a HIT which was done before.
-        hide_hit();
-   }
+    // one worker can not do multiple tasks from the same hitID.
+    // Server-side check (replaces the previous localStorage/cookie-based check):
+    // ask the server whether this worker already submitted an answer for this HIT.
+    hit_id = $("input[name=HITId]").val();
+    worker_id = $("input[name=WorkerId]").val();
+    project_id = $("input[name=ProjectId]").val();
+    $.ajax({
+        url: '../../projects/' + project_id + '/answer_exists',
+        type: 'get',
+        data: {hit_id: hit_id, worker_id: worker_id},
+        success: function(data){
+            if (data && data.answered){
+                hide_hit();
+            }
+        },
+        error: function(){
+            show_connection_error();
+        }
+    });
 }
 
 function hide_hit(){
@@ -130,25 +171,51 @@ function hide_hit(){
 	$("#hit_id_performed").show();
 }
 
+function show_connection_error(){
+	$("#inside_html").hide();
+	$("#submit_id").hide();
+	$("#connection_error").show();
+}
+
+var STORAGE_NOTICE_KEY = 'storage_notice';
+// Increase the version when the notice text changes so that it is shown again.
+var STORAGE_NOTICE_VERSION = '1';
+
+/**
+ * Show the cookie and browser storage notice until this browser acknowledges its current version.
+ *
+ * @returns {void}
+ */
+function showStorageNotice() {
+    var notice = document.getElementById('storage_notice');
+    if (readCookie(STORAGE_NOTICE_KEY) === STORAGE_NOTICE_VERSION) {
+        return;
+    }
+    notice.hidden = false;
+    document.getElementById('storage_notice_ok').addEventListener('click', function () {
+        // Remember the acknowledgement for about 6 months.
+        createCookie(STORAGE_NOTICE_KEY, STORAGE_NOTICE_VERSION, 60 * 24 * 182);
+        notice.hidden = true;
+    });
+}
+
+function update_platform_specifics() {
+	platform = "{{cfg.platform}}";
+	if (platform == "PL") {
+		 // hide all elements with class not_show_in_pl
+		$(".not_show_in_pl").hide();
+	}else{
+		// show all elements with class not_show_in_pl
+		 $(".not_show_in_pl").show();
+	}
+}
+
 $(function() {
+    showStorageNotice();
     setIds();
     isAssignmentEligible();
-    $('#hit-form').submit(function() {
-        hit_type_id = $("input[name=HITTypeId]").val();
-        hit_id = $("input[name=HITId]").val();
-        hit_ids =  readCookie(hit_type_id)
-        hit_ids = hit_ids+'$'+hit_id;
-
-        assignmentId = $("input[name=AssignmentId]").val();
-        assignmentId_by_this_worker =  readCookie(hit_type_id+"_assign");
-        assignmentId_by_this_worker = assignmentId_by_this_worker+'$'+assignmentId;
-
-
-        createCookie(hit_type_id,hit_ids,1440*60);
-        createCookie(hit_type_id+"_assign",assignmentId_by_this_worker,1440*60);
-        return true;
-    });
-
+    update_platform_specifics();
+    
     $('#hit-form').submit( function(e) {
         e.preventDefault();
         console.log("submit is clicked");
@@ -161,6 +228,7 @@ $(function() {
 	        console.log($("#work_duration_sec").val());
 	    }
         var formData = JSON.stringify($("#hit-form").serializeArray());
+        document.getElementById('submit_error').hidden = true;
         $.ajax({
             url: '../../answers/{{cfg.project_id}}',
             type: 'post',
@@ -170,7 +238,15 @@ $(function() {
                       window.location.href = "../../../v/verification.html?vcode="+data["vcode"];
 
              },
-
+            error: function(xhr) {
+                // The server accepts only one answer per worker and HIT.
+                if (xhr.status === 409) {
+                    hide_hit();
+                } else {
+                    // For example too many requests (429) or no connection; the answer was not stored.
+                    document.getElementById('submit_error').hidden = false;
+                }
+            },
         });
 
     });
@@ -180,11 +256,18 @@ $(function() {
 
 
 </script>
-<form id="hit-form">
+<section id="storage_notice" aria-label="Cookies and browser storage" hidden>
+    <p><strong>Cookies and browser storage.</strong> This study stores a few items in your browser that are necessary
+        to run it. They are not used for advertising or to track you on other websites.
+        If you do not agree, please close this page and return the task.</p>
+    <button type="button" id="storage_notice_ok">OK</button>
+</section>
+<form id="hit-form" autocomplete="off">
 <input type="hidden" name="HITId" value="{{cfg.hit_id}}" /> 	 
 <input type="hidden" name="HITTypeId" value="{{cfg.hit_type_id}}" /> 
 <input type="hidden" id = "assignmentId" name="AssignmentId" value="to_be_set" />
 <input type="hidden" id = "workerId" name="WorkerId" value="to_be_set" />
+<input type="hidden" id = "studyId" name="studyId" value="to_be_set" />
 <input type="hidden" id = "url" name="url" value="to_be_set" />
 <input type="hidden" id = "campaignId" name="campaignId" value="to_be_set" />
 <input type="hidden" id = "ProjectId" name="ProjectId" value="{{cfg.project_id}}" />
@@ -199,12 +282,18 @@ inside html
 </div>
 
 <p class="text-center" id = "submit_id"><input type="submit" id="submitButton" class="btn btn-primary" value="Submit" /></p>
+<section class="container" id="submit_error" role="alert" hidden>
+	<p>Your answer could not be sent. Please wait a moment and click Submit again.</p>
+</section>
 
 </form>
 <section class="container" id="hit_id_performed" hidden>
 	<p>You have already answered an instance of this task. Thank you for participating.
         Please get back and use another Link/URL to take part in other surveys.</p>
 
+</section>
+<section class="container" id="connection_error" hidden>
+	<p>Connection error: we could not verify your task. Please try again by refreshing the page.</p>
 </section>
 </body>
 </html>
