@@ -175,15 +175,16 @@ def normalized_origin(url):
     :param url: An absolute http(s) URL, for example an Origin or Referer header value.
     :return: The origin tuple, or None if url is not an absolute http(s) URL with a valid port.
     """
-    parsed = urlparse(url)
-    scheme = parsed.scheme.lower()
-    if scheme not in _DEFAULT_PORTS or not parsed.hostname:
-        return None
     try:
+        parsed = urlparse(url)
+        hostname = parsed.hostname
         port = parsed.port
     except ValueError:
         return None
-    return scheme, parsed.hostname, port or _DEFAULT_PORTS[scheme]
+    scheme = parsed.scheme.lower()
+    if scheme not in _DEFAULT_PORTS or not hostname:
+        return None
+    return scheme, hostname, port or _DEFAULT_PORTS[scheme]
 
 
 @app.middleware("http")
