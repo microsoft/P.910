@@ -205,8 +205,9 @@ HIT list links of newer projects and every answer download link; export the answ
 This version keeps the database in `postgres-data/` instead of a Docker volume and adds database migrations, so move the data
 with a backup:
 
-1. Update the code with `git pull`, then back up the database with `sudo ./backup_database.sh` while the old server is still
-	running. Copy the backup and the `static/` folder somewhere safe.
+1. Update the code with `git pull`, then stop only the API with `sudo docker stop api` to prevent new submissions while
+	leaving `dbx` running. Back up the database with `sudo ./backup_database.sh`, then copy the backup and the `static/` folder
+	somewhere safe.
 	`git pull` stops if you changed files that this version removes (`front-end/.htpasswd`, `docker-compose-sec.yml`,
 	`front-end/nginx.conf.sec`). Move them aside, pull again, and move `front-end/.htpasswd` back; it is no longer part of
 	the repository.
