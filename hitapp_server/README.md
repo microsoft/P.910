@@ -64,7 +64,7 @@ Run these steps on the VM.
 	`sudo apt-get install -y python3-yaml python3-requests` and `python3 configure.py -c configs/online.yaml` in `configure/`
 	instead. See [configure/README.md](configure/README.md) for other systems.
 
-4. Create the admin login. Admin requests have no rate limit, so use a long random password, for example one from
+4. Create the admin login. Use a long random password, for example one from
 	`openssl rand -base64 18`, and keep it in a password manager. `openssl passwd` asks for the password and stores it as a
 	salted SHA-512 hash (`-6`):
 
@@ -118,7 +118,8 @@ No host name is written in the code. These are the values tied to an installatio
 | Ports | `ports` of `frontend` in `docker-compose.yml`: 80 and 443 | Optional. |
 | Largest upload | `client_max_body_size 20M` in `front-end/nginx.conf` | Optional. Raise it for larger templates or CSV files. |
 | Answer limits | `client_max_body_size 256k` in `location /api/answers/` of `front-end/nginx.conf`, and `MAX_ANSWER_FIELDS` (500 fields), `MAX_FIELD_VALUE_LENGTH` (100,000 characters) and `MAX_ID_LENGTH` (255 characters) in `api/main.py` | Optional. Larger answers get HTTP 413. Raise them only for templates that submit more data. |
-| Request rate limits | `limit_req_zone` and `limit_conn_zone` in `front-end/nginx.conf`: for each client IP address 10 requests a second (bursts of 30) to the public API and HIT pages, 1 answer a second (bursts of 20) and 20 open connections | Optional. Clients over a limit get HTTP 429; admin requests are not limited. Raise them if many participants share one IP address. |
+| Public request limits | `limit_req_zone` and `limit_conn_zone` in `front-end/nginx.conf`: for each client IP address 10 requests a second (bursts of 30) to the public API and HIT pages, 1 answer a second (bursts of 20) and 20 open connections | Optional. Clients over a limit get HTTP 429. Raise the limits if many participants share one IP address. |
+| Admin request limit | `zone=admin` in `front-end/nginx.conf`: 5 requests a second per IP address (bursts of 50), shared by admin pages, API, downloads and project files | Counts all admin requests, not just failed logins. Excess requests get HTTP 429. Behind a CDN or proxy, clients may share the same IP address as seen by nginx. |
 | Backup retention | `-mtime +30` in `backup_database.sh` (30 days) | Optional. |
 | jQuery and Bootstrap | Versions and URLs in `download_assets.sh` and, for the AMT page, `configure/configs/online.yaml` | Optional. |
 
@@ -266,7 +267,8 @@ Changes that affect existing installations:
 * The host name in the HIT URLs of new projects comes from `PUBLIC_BASE_URL` in `.env`, or from the admin request that creates
 	the project. Add `PUBLIC_BASE_URL` to your `.env`.
 * The answer endpoint rejects invalid answers (HTTP 400) and answers beyond the
-	[answer limits](#settings-for-your-installation) (HTTP 413). nginx limits the request rate of the public API (HTTP 429).
+	[answer limits](#settings-for-your-installation) (HTTP 413). nginx applies separate rate limits to public and admin
+	requests (HTTP 429).
 	HIT pages of new projects ask participants to submit again when an answer could not be sent.
 * New database migrations (`2026-12-21_answers_lookup_index.sql`, `2026-12-22_answers_require_ids.sql`) add indexes and a check
 	for new answers. `restore_database.sh` applies them.
