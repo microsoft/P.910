@@ -64,13 +64,19 @@ Run these steps on the VM.
 	`sudo apt-get install -y python3-yaml python3-requests` and `python3 configure.py -c configs/online.yaml` in `configure/`
 	instead. See [configure/README.md](configure/README.md) for other systems.
 
-4. Create the admin login. `openssl` asks for the password:
+4. Create the admin login. Admin requests have no rate limit, so use a long random password, for example one from
+	`openssl rand -base64 18`, and keep it in a password manager. `openssl passwd` asks for the password and stores it as a
+	salted SHA-512 hash (`-6`):
 
 	```bash
-	printf 'admin:%s\n' "$(openssl passwd -apr1)" > front-end/.htpasswd
+	printf 'admin:%s\n' "$(openssl passwd -6)" > front-end/.htpasswd
+	chmod 640 front-end/.htpasswd
+	sudo chown root:101 front-end/.htpasswd
 	```
 
-	Create this file before the first start. If it does not exist, Docker creates a folder with its name and every admin page fails.
+	nginx reads this file for every admin request with group 101, the `nginx` group of its image, so the file must belong to
+	that group. Create it before the first start. If it does not exist, Docker creates a folder with its name and every admin
+	page fails.
 
 5. Put the TLS certificate on the VM as `/etc/cert/hitapp.pem`: one PEM file with the certificate chain and its private key.
 	Make it readable only by root, because it contains the private key: `sudo chmod 600 /etc/cert/hitapp.pem`. nginx reads
@@ -226,7 +232,8 @@ with a backup:
 Changes that affect existing installations:
 
 * HTTPS is required. `docker-compose.yml` and `front-end/nginx.conf` replace `docker-compose-sec.yml` and `front-end/nginx.conf.sec`.
-* The repository no longer contains an admin login. Create your own `front-end/.htpasswd` as in step 4.
+* The repository no longer contains an admin login. Create your own `front-end/.htpasswd` as in step 4. An existing file keeps
+	working; create it again as in step 4 to get the stronger hash.
 * Admin requests go to `/api/admin/...` and need the admin login; HIT pages, answers and the verification page stay public.
 * HIT pages get a Content-Security-Policy. The default (`HIT_CSP=relaxed`) keeps existing HIT pages and templates working; see
 	[HIT page security policy](#hit-page-security-policy).
