@@ -179,7 +179,8 @@ Copy both files to storage outside the VM. They contain the participants' answer
 ## Move to a new VM
 
 1. Set up the new server as described in [Set up a new server](#set-up-a-new-server).
-2. Copy a database backup and a `static/` archive to its `hitapp_server` folder.
+2. On the old server, stop the API with `sudo docker stop api` so that no answer arrives after the backup, then make a
+	database backup and a `static/` archive as in [Backups](#backups). Copy both to the new server's `hitapp_server` folder.
 3. Restore the database:
 
 	```bash
@@ -205,9 +206,9 @@ HIT list links of newer projects and every answer download link; export the answ
 This version keeps the database in `postgres-data/` instead of a Docker volume and adds database migrations, so move the data
 with a backup:
 
-1. Update the code with `git pull`, then stop only the API with `sudo docker stop api` to prevent new submissions while
-	leaving `dbx` running. Back up the database with `sudo ./backup_database.sh`, then copy the backup and the `static/` folder
-	somewhere safe.
+1. Update the code with `git pull`, then stop only the API with `sudo docker stop api` to prevent new submissions while
+	leaving `dbx` running. Back up the database with `sudo ./backup_database.sh`, then copy the backup and the `static/` folder
+	somewhere safe.
 	`git pull` stops if you changed files that this version removes (`front-end/.htpasswd`, `docker-compose-sec.yml`,
 	`front-end/nginx.conf.sec`). Move them aside, pull again, and move `front-end/.htpasswd` back; it is no longer part of
 	the repository.
